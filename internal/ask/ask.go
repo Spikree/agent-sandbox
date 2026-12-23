@@ -1,0 +1,48 @@
+// Package ask shows a macOS pop-up. It runs outside the lock, in a separate
+// system process, so the agent can neither draw over it nor answer it.
+package ask
+
+import (
+	"context"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+type Answer int
+
+const (
+	Block Answer = iota
+	Once
+	Always
+)
+
+const script = `on run argv
+	set r to display dialog (item 1 of argv) with title "contain" buttons {"Always allow for this project", "Allow this time", "Block"} default button "Block" with icon caution giving up after 90
+	if gave up of r then return "Block"
+	return button returned of r
+end run`
+
+// Site asks whether the agent may connect. Anything but a clear yes is a no.
+func Site(ctx context.Context, agent, site, project string, own bool) Answer {
+	msg := agent + " wants to connect to:\n\n" + site + "\n\nProject: " + project +
+		"\n\nIf you allow this, the agent could send anything in the project folder there. contain cannot see what is sent." +
+		"\n\nIf you did not expect this, choose Block."
+	if own {
+		msg = "This is a device on your OWN NETWORK, such as a router, printer or storage drive.\n\n" + msg
+	}
+	ctx, cancel := context.WithTimeout(ctx, 100*time.Second)
+	defer cancel()
+	// Text is passed as an argument, never pasted into the script.
+	out, err := exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script, msg).Output()
+	if err != nil {
+		return Block
+	}
+	switch strings.TrimSpace(string(out)) {
+	case "Allow this time":
+		return Once
+	case "Always allow for this project":
+		return Always
+	}
+	return Block
+}

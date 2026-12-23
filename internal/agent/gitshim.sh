@@ -1,0 +1,64 @@
+#!/bin/sh
+# Written by contain. The project's .git/config is locked, so this points git at
+# a private copy of it. contain checks the copy and carries safe changes over.
+# Nothing depends on this script being used: without it, git simply cannot
+# change its settings.
+for real in /opt/homebrew/bin/git /usr/local/bin/git /usr/bin/git; do [ -x "$real" ] && break; done
+W=$CONTAIN_WORK
+G=$HOME/.contain-git/.git
+[ -n "$W" ] && [ -z "$GIT_DIR" ] && [ -f "$G/config" ] || exec "$real" "$@"
+
+# Find the command and the folder it applies to.
+dir=$PWD want= cmd=
+for a in "$@"; do
+  case "$want" in
+    C) dir=$(cd "$dir" 2>/dev/null && cd "$a" 2>/dev/null && pwd -P); want=; continue ;;
+    skip) want=; continue ;;
+  esac
+  case "$a" in
+    -C) want=C ;;
+    -c | --namespace | --exec-path | --config-env) want=skip ;;
+    --git-dir* | --work-tree* | --bare) exec "$real" "$@" ;;
+    -*) ;;
+    *) cmd=$a; break ;;
+  esac
+done
+
+links() {
+  mkdir -p "$W/.git/objects" "$W/.git/refs" "$W/.git/logs" "$W/.git/info"
+  for n in objects refs logs info hooks packed-refs shallow modules worktrees lfs rr-cache; do
+    [ -L "$G/$n" ] || ln -s "$W/.git/$n" "$G/$n"
+  done
+}
+
+case "$cmd" in
+  clone | fsck | gc | pack-refs | prune | refs | repack) exec "$real" "$@" ;; # never change settings
+  init)
+    last=; for last in "$@"; do :; done
+    [ "$(cd "$dir" 2>/dev/null && pwd -P)" = "$W" ] || exec "$real" "$@"
+    if [ -d "$last" ] && [ "$(cd "$last" && pwd -P)" != "$W" ]; then exec "$real" "$@"; fi
+    if [ ! -e "$W/.git/HEAD" ]; then
+      N=$HOME/.contain-git/new; rm -rf "$N"; mkdir -p "$N"
+      (cd "$HOME" && GIT_DIR=$N/.git "$real" init -q "--initial-branch=$("$real" config --get init.defaultBranch || echo main)") || exit
+      rm -rf "$W/.git/objects" "$W/.git/refs" 2>/dev/null
+      mv "$N/.git/objects" "$N/.git/refs" "$W/.git/" && mv "$N/.git/config" "$G/config" && links && mv "$N/.git/HEAD" "$W/.git/HEAD" || exit
+      new=1
+    fi
+    links
+    branch=; prev=
+    for a in "$@"; do
+      case "$prev" in -b | --initial-branch) branch=$a ;; esac
+      case "$a" in --initial-branch=*) branch=${a#*=} ;; esac
+      prev=$a
+    done
+    [ -n "$new" ] && [ -n "$branch" ] && printf 'ref: refs/heads/%s\n' "$branch" > "$W/.git/HEAD"
+    echo "Initialized Git repository in $W/.git/"
+    exit 0 ;;
+esac
+
+found=$(cd "$dir" 2>/dev/null && "$real" rev-parse --absolute-git-dir 2>/dev/null)
+if [ "$found" = "$W/.git" ]; then
+  links
+  export GIT_DIR="$W/.git" GIT_COMMON_DIR="$G" GIT_WORK_TREE="$W"
+fi
+exec "$real" "$@"

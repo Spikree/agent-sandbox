@@ -1,0 +1,452 @@
+// Command contain runs an AI coding agent so that it can only reach the folder
+// you are working in.
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"contain/internal/agent"
+	"contain/internal/ask"
+	"contain/internal/config"
+	"contain/internal/folder"
+	"contain/internal/lock"
+	"contain/internal/proxy"
+	"contain/internal/term"
+)
+
+var version = "dev"
+
+const usage = `contain runs an AI coding agent so it can only reach the folder you are in.
+
+  contain claude [...]      start Claude Code in this folder, locked
+  contain status            show what an agent can and cannot reach here
+  contain check             test the lock in this folder without starting an agent
+  contain allow <site>      approve a site for this folder, e.g. registry.npmjs.org
+  contain disallow <site>   take that approval back
+  contain log               show the connections made from this folder
+  contain config            open the settings file
+  contain version
+`
+
+type app struct {
+	home, data, work, id string
+	cfg                  config.Config
+	eff                  config.Effective
+}
+
+func (a *app) path(p ...string) string { return filepath.Join(append([]string{a.data}, p...)...) }
+func (a *app) logPath() string         { return a.path("logs", a.id+".jsonl") }
+
+func say(f string, v ...any) { fmt.Fprintf(os.Stderr, "contain: "+f+"\n", v...) }
+
+func main() {
+	code, err := run(os.Args[1:])
+	if err != nil {
+		say("%v", err)
+		if code == 0 {
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
+
+func run(args []string) (int, error) {
+	if len(args) == 0 {
+		fmt.Print(usage)
+		return 2, nil
+	}
+	switch args[0] {
+	case "help", "-h", "--help":
+		fmt.Print(usage)
+		return 0, nil
+	case "version", "--version":
+		fmt.Println("contain", version)
+		return 0, nil
+	case "config":
+		return 0, openConfig()
+	case "claude", "status", "check", "log", "allow", "disallow":
+	case "codex":
+		return 1, errors.New("Codex is not supported yet, only Claude Code is")
+	default:
+		return 2, fmt.Errorf("unknown command %q. Run \"contain help\"", args[0])
+	}
+	a, err := newApp()
+	if err != nil {
+		return 1, err
+	}
+	switch args[0] {
+	case "claude":
+		return a.claude(args[1:])
+	case "status":
+		return 0, a.status()
+	case "check":
+		return 0, a.check()
+	case "log":
+		return 0, a.showLog()
+	}
+	if len(args) != 2 {
+		return 2, fmt.Errorf("use: contain %s <site>", args[0])
+	}
+	return 0, a.approve(args[1], args[0] == "allow")
+}
+
+func dataDir() (home, data string, err error) {
+	u, err := user.Current()
+	if err != nil {
+		return "", "", err
+	}
+	if home, err = folder.Canonical(u.HomeDir); err != nil {
+		return "", "", err
+	}
+	data = filepath.Join(home, ".contain")
+	if d := os.Getenv("CONTAIN_DIR"); d != "" { // used by the tests
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return "", "", err
+		}
+		if data, err = folder.Canonical(d); err != nil {
+			return "", "", err
+		}
+	}
+	return home, data, folder.EnsureRealDir(data)
+}
+
+func newApp() (*app, error) {
+	home, data, err := dataDir()
+	if err != nil {
+		return nil, err
+	}
+	a := &app{home: home, data: data}
+	wd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	if a.work, err = folder.Check(wd, home, data); err != nil {
+		return nil, err
+	}
+	a.id = folder.ID(a.work)
+	for _, d := range []string{a.path("logs"), a.path("canary"), a.path("login", "claude")} {
+		if err := folder.EnsureRealDir(d); err != nil {
+			return nil, err
+		}
+	}
+	if a.cfg, err = config.Load(a.path("config.toml")); err != nil {
+		return nil, err
+	}
+	ap, err := config.LoadApprovals(a.path("approvals.json"))
+	if err != nil {
+		return nil, err
+	}
+	a.eff = a.cfg.For(a.work, ap[a.work], folder.Canonical)
+	for i, f := range a.eff.ReadOnlyFolders {
+		if a.eff.ReadOnlyFolders[i], err = folder.Check(f, home, data); err != nil {
+			return nil, fmt.Errorf("read_only_folders: %w", err)
+		}
+	}
+	return a, nil
+}
+
+func (a *app) spec(programs string, proxyPort int, tty string) (lock.Spec, error) {
+	s := lock.Spec{
+		Workdir: a.work, Home: a.path("projects", a.id, "home"), Tmp: a.path("projects", a.id, "tmp"),
+		Programs: []string{programs}, ReadOnly: a.eff.ReadOnlyFolders,
+		Hide: a.eff.Hide, Show: a.eff.Show, Protect: a.eff.Protect,
+		ProxyPort: proxyPort, LocalPorts: a.eff.LocalPorts, TTY: tty,
+	}
+	for _, d := range []string{s.Home, s.Tmp} {
+		if err := folder.EnsureRealDir(d); err != nil {
+			return s, err
+		}
+	}
+	return s, nil
+}
+
+// The agent starts with an almost empty environment. Tokens in the user's
+// shell are not passed on unless named in pass_env.
+func (a *app) env(s lock.Spec, extra []string) []string {
+	proxyURL := fmt.Sprintf("http://127.0.0.1:%d", s.ProxyPort)
+	env := []string{
+		"PATH=" + filepath.Join(s.Home, agent.BinDir) + ":/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+		"HOME=" + s.Home, "TMPDIR=" + s.Tmp, "SHELL=/bin/zsh", "CONTAIN=1", "CONTAIN_WORK=" + a.work,
+		"HTTPS_PROXY=" + proxyURL, "https_proxy=" + proxyURL, "HTTP_PROXY=" + proxyURL, "http_proxy=" + proxyURL,
+		"NODE_USE_ENV_PROXY=1", "GIT_TEMPLATE_DIR=", "GIT_CONFIG_SYSTEM=" + filepath.Join(s.Home, agent.GitIdentityFile),
+	}
+	if a.eff.On.GoDownloads {
+		// Go programs normally ask a macOS service to check certificates. That
+		// service stays blocked; this makes them check against a file instead.
+		env = append(env, "SSL_CERT_FILE=/private/etc/ssl/cert.pem", "GODEBUG=x509sslcertoverrideplatform=1")
+	}
+	pass := append([]string{"TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "USER", "LOGNAME"}, a.eff.PassEnv...)
+	for _, k := range pass {
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+		}
+	}
+	return append(env, extra...)
+}
+
+func (a *app) claude(args []string) (int, error) {
+	if err := lock.Available(); err != nil {
+		return 1, err
+	}
+	bin, programs, err := agent.Claude()
+	if err != nil {
+		return 1, err
+	}
+	logf, err := proxy.OpenLog(a.logPath())
+	if err != nil {
+		return 1, err
+	}
+	defer logf.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	px := &proxy.Proxy{Log: logf, Policy: &proxy.Policy{
+		Unknown: a.eff.UnknownSites, Sites: slices.Concat(agent.ClaudeSites, a.eff.Sites),
+		OwnNetwork: a.eff.On.HomeNetwork,
+		Ask: func(_ context.Context, site string, own bool) ask.Answer {
+			return ask.Site(ctx, "Claude Code", site, filepath.Base(a.work), own)
+		},
+		Save: func(site string) error { return a.save(site, true) },
+	}}
+	port, err := px.Start()
+	if err != nil {
+		return 1, err
+	}
+	defer px.Close()
+
+	master, slave, err := term.Open()
+	if err != nil {
+		return 1, err
+	}
+	tty := ""
+	if slave != nil {
+		tty = slave.Name()
+	}
+	s, err := a.spec(programs, port, tty)
+	if err != nil {
+		return 1, err
+	}
+	ses, err := a.open(s.Home)
+	if err != nil {
+		return 1, err
+	}
+	defer ses.close()
+	s.Marker, s.Writable = ses.marker, ses.writable
+	profile, err := lock.Profile(s)
+	if err != nil {
+		return 1, err
+	}
+	if err := lock.Preflight(profile, s, a.path("canary")); err != nil {
+		return 1, fmt.Errorf("THE LOCK IS NOT WORKING, so Claude was not started: %w", err)
+	}
+	shared := a.path("login", "claude")
+	if err := agent.LoginIn(shared, s.Home); err != nil {
+		return 1, fmt.Errorf("could not prepare the login: %w", err)
+	}
+
+	name, email := "", ""
+	if a.eff.On.GitIdentity {
+		name, email = agent.GitIdentity()
+	}
+	if err := agent.WriteGitIdentity(s.Home, name, email); err != nil {
+		return 1, fmt.Errorf("could not prepare git: %w", err)
+	}
+
+	say("locked to %s", a.work)
+	if a.eff.UnknownSites == "allow" {
+		say("WARNING: every site is allowed. Claude could send this project anywhere.")
+	}
+	c := lock.Command(profile, a.env(s, agent.ClaudeEnv(s.Tmp)), append([]string{bin}, args...))
+	c.Dir = a.work
+	start := time.Now()
+	if err := ses.start(); err != nil {
+		return 1, err
+	}
+	code, err := term.Run(c, master, slave)
+	ses.close()
+
+	if e := agent.LoginOut(shared, s.Home); e != nil {
+		say("the login was not saved: %v", e)
+	}
+	// Changes to these were either made or already checked by contain.
+	a.afterwards(px, start, append(ses.writable, filepath.Join(a.work, ".git", "config")))
+	return code, err
+}
+
+func (a *app) afterwards(px *proxy.Proxy, start time.Time, guarded []string) {
+	if n := px.Blocked.Load(); n > 0 {
+		say("%d connection attempts were blocked. See them with: contain log", n)
+	}
+	protected, err := lock.Matcher(a.work, a.eff.Protect)
+	if err != nil {
+		return
+	}
+	found, complete := agent.Changed(a.work, protected, start)
+	found = slices.DeleteFunc(found, func(f string) bool { return slices.Contains(guarded, f) }) // already dealt with
+	if len(found) > 0 {
+		say("WARNING: these files changed during the session and other programs may run them outside the lock. Check them first:")
+		for _, f := range found {
+			fmt.Fprintf(os.Stderr, "    %q\n", strings.TrimPrefix(f, a.work+"/"))
+		}
+	}
+	if !complete {
+		say("this project is too large to check every folder for planted git hooks and editor tasks.")
+	}
+}
+
+func (a *app) check() error {
+	_, programs, err := agent.Claude()
+	if err != nil {
+		return err
+	}
+	s, err := a.spec(programs, 1, "")
+	if err != nil {
+		return err
+	}
+	profile, err := lock.Profile(s)
+	if err != nil {
+		return err
+	}
+	if err := lock.Preflight(profile, s, a.path("canary")); err != nil {
+		return fmt.Errorf("THE LOCK IS NOT WORKING: %w", err)
+	}
+	fmt.Println("The lock works here. Reading, creating and deleting files outside this folder, and direct connections, were all blocked.")
+	return nil
+}
+
+func (a *app) save(site string, add bool) error {
+	return config.EditApprovals(a.path("approvals.json"), a.work, func(s []string) []string {
+		s = slices.DeleteFunc(s, func(x string) bool { return x == site })
+		if add {
+			s = append(s, site)
+		}
+		return s
+	})
+}
+
+func (a *app) approve(arg string, add bool) error {
+	site, err := config.Site(arg)
+	if err != nil {
+		return err
+	}
+	if err := a.save(site, add); err != nil {
+		return err
+	}
+	if add {
+		fmt.Printf("%s is approved for %s. An agent that is already running must be restarted.\n", site, a.work)
+		return nil
+	}
+	fmt.Printf("%s is no longer approved from the pop-up or \"contain allow\" for %s.\n", site, a.work)
+	if slices.Contains(a.cfg.For(a.work, nil, folder.Canonical).Sites, site) {
+		fmt.Println("It is still approved in your settings file. Run \"contain config\" to remove it there.")
+	}
+	return nil
+}
+
+func (a *app) status() error {
+	list := func(v []string) string {
+		if len(v) == 0 {
+			return "none"
+		}
+		return strings.Join(v, ", ")
+	}
+	unknown := map[string]string{"ask": "ask you with a pop-up", "block": "blocked", "allow": "ALL ALLOWED - an agent can send this project anywhere"}
+	fmt.Printf(`Folder:  %s
+
+An agent here can
+  read and change     everything in this folder, except as listed below
+  read                %s
+  connect to          %s
+  other sites         %s
+  use local ports     %s
+  see variables       %s
+
+Conveniences (change them with "contain config")
+  git_setup           %s
+  git_identity        %s
+  remember_choices    %s
+  go_downloads        %s
+  home_network        %s
+
+In this folder it cannot
+  read                %s
+    except            %s
+  change              %s
+
+It cannot reach your other files, Keychain, clipboard, screen or other apps.
+Anything it can read, it can send to the sites above, and the agent's maker
+sees your messages and whatever the agent reads.
+`, a.work, list(a.eff.ReadOnlyFolders), list(slices.Concat(agent.ClaudeSites, a.eff.Sites)), unknown[a.eff.UnknownSites],
+		list(strings.Fields(strings.Trim(fmt.Sprint(a.eff.LocalPorts), "[]"))), list(a.eff.PassEnv),
+		onOff(a.eff.On.GitSetup, "on"), onOff(a.eff.On.GitIdentity, "on"), onOff(a.eff.On.RememberChoices, "on"),
+		onOff(a.eff.On.GoDownloads, "on"), onOff(a.eff.On.HomeNetwork, "ask first"),
+		list(a.eff.Hide), list(a.eff.Show), list(a.eff.Protect))
+	return nil
+}
+
+func (a *app) showLog() error {
+	f, err := os.Open(a.logPath())
+	if errors.Is(err, os.ErrNotExist) {
+		fmt.Println("No connections yet from this folder.")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		var e proxy.Entry
+		if json.Unmarshal(sc.Bytes(), &e) != nil {
+			continue
+		}
+		verdict := "BLOCKED"
+		if e.Allowed {
+			verdict = "allowed"
+		}
+		// The address comes from the agent; %q keeps it from controlling the terminal.
+		fmt.Printf("%s  %s  %s  (%s)\n", e.Time.Local().Format("2006-01-02 15:04:05"), verdict, strings.Trim(fmt.Sprintf("%q", e.Site), `"`), e.Reason)
+	}
+	return sc.Err()
+}
+
+func openConfig() error {
+	_, data, err := dataDir()
+	if err != nil {
+		return err
+	}
+	p := filepath.Join(data, "config.toml")
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err == nil {
+		_, err = f.WriteString(config.Template)
+		f.Close()
+	}
+	if err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	fmt.Println(p)
+	if ed := os.Getenv("EDITOR"); ed != "" {
+		c := exec.Command("/bin/sh", "-c", ed+` "$1"`, "sh", p)
+		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+		return c.Run()
+	}
+	return exec.Command("/usr/bin/open", "-t", p).Run()
+}
+
+func onOff(v bool, on string) string {
+	if v {
+		return on
+	}
+	return "off"
+}
