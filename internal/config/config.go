@@ -3,7 +3,6 @@
 package config
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,13 +33,15 @@ type Features struct {
 	RememberChoices *bool `toml:"remember_choices"`
 	GoDownloads     *bool `toml:"go_downloads"`
 	HomeNetwork     *bool `toml:"home_network"`
+	LocalServers    *bool `toml:"local_servers"`
+	HomeTools       *bool `toml:"home_tools"`
 }
 
-type On struct{ GitSetup, GitIdentity, RememberChoices, GoDownloads, HomeNetwork bool }
+type On struct{ GitSetup, GitIdentity, RememberChoices, GoDownloads, HomeNetwork, LocalServers, HomeTools bool }
 
 func (f Features) over(o On) On {
 	for dst, v := range map[*bool]*bool{&o.GitSetup: f.GitSetup, &o.GitIdentity: f.GitIdentity, &o.RememberChoices: f.RememberChoices,
-		&o.GoDownloads: f.GoDownloads, &o.HomeNetwork: f.HomeNetwork} {
+		&o.GoDownloads: f.GoDownloads, &o.HomeNetwork: f.HomeNetwork, &o.LocalServers: f.LocalServers, &o.HomeTools: f.HomeTools} {
 		if v != nil {
 			*dst = *v
 		}
@@ -75,7 +76,7 @@ func Defaults() Config {
 		Level: "standard", UnknownSites: "ask",
 		Files: Files{
 			Hide: []string{".env", ".env.*", ".envrc", "*.pem", "*.key", "id_rsa", "id_ed25519", ".netrc", ".npmrc", ".pypirc"},
-			Show: []string{".env.example", ".env.sample", ".env.template", "cacert.pem"},
+			Show: []string{".env.example", ".env.sample", ".env.template", "*cacert.pem"},
 			Protect: []string{
 				"**/.git/hooks", "**/.git/config", "**/.git/config.worktree", "**/.git/commondir", "**/.git/modules",
 				".gitmodules", ".husky", ".vscode", ".idea", ".cursor", ".claude", ".codex", ".mcp.json",
@@ -103,6 +104,8 @@ git_setup = true          # git init, git push -u, new branches and remotes
 git_identity = true       # let the agent commit with your git name and email
 remember_choices = true   # keep Claude's "don't ask again" answers
 go_downloads = true       # go get, gh and other Go programs
+local_servers = true      # dev servers and tests on this Mac (not ports your other apps use)
+home_tools = true         # nvm, pyenv, cargo and similar tools in your home folder, read-only
 home_network = true       # ask about devices on your own network; false blocks them
 
 # Settings for one project. Copy this block and change the path.
@@ -112,7 +115,7 @@ home_network = true       # ask about devices on your own network; false blocks 
 # show = [".env.test"]          # let the agent read a file that is hidden by default
 # unprotect = [".vscode"]       # let the agent change a file that is protected by default
 # pass_env = ["NODE_ENV"]       # environment variables to hand over; the rest are withheld
-# local_ports = [3000]          # ports on this Mac the agent may use
+# local_ports = [5432]          # let the agent use another program on this Mac, such as a database
 # features.git_setup = false    # any of the features above, for this project only
 `
 
@@ -207,10 +210,10 @@ func validUnknown(s string) bool { return s == "ask" || s == "block" || s == "al
 
 // For merges the general settings, the project's settings and saved approvals.
 // Project keys are compared by canonical path through canon.
-func (c Config) For(workdir string, approved []string, canon func(string) (string, error)) Effective {
-	e := Effective{UnknownSites: c.UnknownSites, Hide: c.Files.Hide, Show: c.Files.Show, Protect: c.Files.Protect, PassEnv: c.PassEnv}
-	e.On = c.Features.over(On{true, true, true, true, true})
-	raw := slices.Concat(c.AllowSites, approved)
+func (c Config) For(workdir string, saved Saved, canon func(string) (string, error)) Effective {
+	e := Effective{UnknownSites: c.UnknownSites, Hide: c.Files.Hide, Show: slices.Concat(c.Files.Show, saved.Show), LocalPorts: slices.Clone(saved.Ports), Protect: c.Files.Protect, PassEnv: c.PassEnv}
+	e.On = c.Features.over(On{true, true, true, true, true, true, true})
+	raw := slices.Concat(c.AllowSites, saved.Sites)
 	for dir, p := range c.Projects {
 		if d, err := canon(dir); err != nil || d != workdir {
 			continue
@@ -255,43 +258,52 @@ func Site(s string) (string, error) {
 	return net.JoinHostPort(host, strconv.Itoa(n)), nil
 }
 
-// Approvals are the sites approved from the pop-up or "contain allow". They are
-// kept apart from config.toml so that contain never rewrites the user's file.
-type Approvals map[string][]string
+// Saved is what the user approved for one project, through a question or a
+// command. It is kept apart from config.toml so that contain never rewrites the
+// user's file.
+type Saved struct {
+	Sites  []string `json:"sites,omitempty"`
+	Show   []string `json:"show,omitempty"`   // hidden files the agent may read
+	Hidden []string `json:"hidden,omitempty"` // hidden files the user chose to keep hidden
+	Ports  []int    `json:"ports,omitempty"`
+}
 
-func LoadApprovals(path string) (Approvals, error) {
+func LoadSaved(path string) (map[string]Saved, error) {
+	a := map[string]Saved{}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return Approvals{}, nil
+		return a, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	a := Approvals{}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	if err := dec.Decode(&a); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+	if err := json.Unmarshal(b, &a); err != nil {
+		old := map[string][]string{} // the first version stored only sites
+		if json.Unmarshal(b, &old) != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		a = map[string]Saved{}
+		for k, v := range old {
+			a[k] = Saved{Sites: v}
+		}
 	}
 	return a, nil
 }
 
-// EditApprovals changes the approvals of one project, safely against other
-// running copies of contain.
-func EditApprovals(path, workdir string, edit func([]string) []string) error {
+// EditSaved changes one project's entry, safely against other running copies.
+func EditSaved(path, workdir string, edit func(*Saved)) error {
 	unlock, err := lockFile(path + ".lock")
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	a, err := LoadApprovals(path)
+	a, err := LoadSaved(path)
 	if err != nil {
 		return err
 	}
-	if s := edit(a[workdir]); len(s) == 0 {
-		delete(a, workdir)
-	} else {
-		a[workdir] = s
-	}
+	s := a[workdir]
+	edit(&s)
+	a[workdir] = s
 	b, err := json.MarshalIndent(a, "", "  ")
 	if err != nil {
 		return err
@@ -301,4 +313,13 @@ func EditApprovals(path, workdir string, edit func([]string) []string) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// Toggle returns list with v present or absent.
+func Toggle[T comparable](list []T, v T, present bool) []T {
+	list = slices.DeleteFunc(slices.Clone(list), func(x T) bool { return x == v })
+	if present {
+		list = append(list, v)
+	}
+	return list
 }

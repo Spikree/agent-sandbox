@@ -18,7 +18,8 @@ Code. It has not been independently reviewed. Do not rely on it alone yet.
 
 - **Files:** the agent can use this folder and a private home folder of its own.
   Your other files are out of reach.
-- **Secrets in the project:** files such as `.env` and `*.pem` are hidden.
+- **Secrets in the project:** files such as `.env` and `*.pem` are hidden. Most dev
+  servers need `.env`, so contain asks once per project whether to show it.
 - **Traps for later:** git hooks, editor tasks and agent settings in the project
   are read-only, because other programs run them outside the lock.
 - **Network:** the only way out is a local proxy. New sites need your approval in
@@ -56,19 +57,16 @@ Please read this part.
 
 ### Things that will not work inside the lock
 
-- `git push` over HTTPS or SSH needs your login, which the agent does not have.
-  Push yourself, or hand over a token with `pass_env = ["GH_TOKEN"]`
+- Docker, and `brew install`. Both can change your Mac outside the project
+- `git push` needs your login, which the agent does not have. Push yourself, or
+  hand over a token with `pass_env = ["GH_TOKEN"]`
+- Programs that insist on `/tmp`. Claude is told to use `$TMPDIR` instead
 - Cloning a repository into the project, and git worktrees whose main repository
   is elsewhere
+- Your installed Chrome. Playwright's own browser works
 - Go programs built with Go 1.26 or older cannot download
-- Dev servers, unless their port is in `local_ports` and they listen on `127.0.0.1`
-  or `0.0.0.0`. The name `localhost` does not work, and Node programs cannot
-  connect to a local server yet
-- Tests that open a random port, and browser tests in Chrome
-- Node's built-in file watching, so auto-reload may fail
-- Setting up `pip` in a new Python environment
-- Homebrew commands, `ps`, and tools installed in your home folder (`nvm`, `cargo`)
-- Programs that insist on `/tmp`
+
+Xcode and the iOS simulator have not been tested.
 
 ## Commands
 
@@ -78,6 +76,10 @@ contain status            show what an agent can and cannot reach here
 contain check             test the lock without starting an agent
 contain allow <site>      approve a site for this folder
 contain disallow <site>   take that back
+contain show <file>       let an agent read a hidden file here, e.g. .env
+contain hide <file>       hide it again
+contain port <number>     let an agent use another program, e.g. a database
+contain unport <number>   take that back
 contain log               show the connections made from this folder
 contain config            open the settings file
 ```
@@ -103,6 +105,8 @@ git_setup = true
 git_identity = true
 remember_choices = true
 go_downloads = true
+local_servers = true
+home_tools = true
 home_network = true
 
 [projects."/Users/me/code/my-app"]
@@ -112,7 +116,7 @@ read_only_folders = ["/Users/me/code/shared-lib"]
 show = [".env.test"]
 unprotect = [".vscode"]
 pass_env = ["NODE_ENV"]
-local_ports = [3000]
+local_ports = [5432]
 ```
 
 ### Features
@@ -131,6 +135,13 @@ These make everyday work possible without opening the lock.
   the same time. contain watches that file and undoes anything but such answers.
 - **`go_downloads`**: lets `go get`, `gh` and other programs built with Go 1.27 or
   newer check website certificates.
+- **`local_servers`**: dev servers, tests and browsers work on `localhost`, on any
+  port. Ports that your other programs were using when the session started are
+  closed, and so are common database and remote-control ports. `contain port 5432`
+  opens one. A program you start *during* a session can be reached by the agent
+  unless it uses one of those.
+- **`home_tools`**: tools in your home folder, such as `nvm`, `pyenv` and `cargo`,
+  can be run but not changed. Only their program folders are shared.
 - **`home_network`**: asks before connecting to a device on your own network, even
   with `unknown_sites = "allow"`. `false` blocks them. This Mac itself is only
   reachable through `local_ports`.

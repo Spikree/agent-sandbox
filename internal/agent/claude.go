@@ -122,6 +122,9 @@ func LoginIn(shared, home string) error {
 				}
 			}
 		}
+		if err := WriteNotes(h); err != nil {
+			return err
+		}
 		b, _, err := readRegular(s, "profile.json")
 		if err != nil {
 			return nil // not logged in yet

@@ -19,6 +19,7 @@ import (
 
 	"contain/internal/ask"
 	"contain/internal/config"
+	"contain/internal/lock"
 )
 
 // After this many refusals in a row the pop-ups stop, so an agent cannot wear
@@ -117,10 +118,14 @@ type Entry struct {
 	Reason  string    `json:"reason"`
 }
 
+// HelperHost is not a real site. Requests for it are answered by contain itself.
+const HelperHost = "contain.internal"
+
 type Proxy struct {
 	Policy  *Policy
 	Log     io.Writer
 	Blocked atomic.Int64
+	Helper  http.Handler          // answers the small tools inside the lock
 	Failed  atomic.Pointer[error] // set if the log can no longer be written
 
 	allowThisMac bool // for tests
@@ -131,7 +136,7 @@ type Proxy struct {
 }
 
 func (p *Proxy) Start() (int, error) {
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	l, err := lock.ListenProxyRange()
 	if err != nil {
 		return 0, err
 	}
@@ -161,6 +166,10 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 	refuse := func(site, why string) {
 		p.record(site, false, why)
 		http.Error(w, fmt.Sprintf("contain blocked %s: %s. The user can run: contain allow %s", site, why, site), http.StatusForbidden)
+	}
+	if r.Method != http.MethodConnect && r.Host == HelperHost && p.Helper != nil {
+		p.Helper.ServeHTTP(w, r)
+		return
 	}
 	if r.Method != http.MethodConnect {
 		site := r.Host

@@ -71,38 +71,91 @@ const (
 //go:embed gitshim.sh
 var gitShim []byte
 
-// WriteGitShim puts a git command in the agent's home that works on a copy of
-// the project's git settings. Everything written here is only used inside the lock.
-func WriteGitShim(h *os.Root, config []byte) error {
-	if err := h.RemoveAll(gitCopy); err != nil {
+//go:embed tools.sh
+var tools []byte
+
+// WriteTools puts small commands in the agent's home, ahead of the normal ones.
+// Everything here only runs inside the lock.
+func WriteTools(h *os.Root) error {
+	if err := h.RemoveAll(BinDir); err != nil {
 		return err
 	}
-	for _, d := range []string{BinDir, gitCopy, gitCopy + "/.git"} {
-		if err := h.Mkdir(d, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+	if err := h.Mkdir(BinDir, 0o700); err != nil {
+		return err
+	}
+	for _, n := range []string{"open", "ps", "pgrep", "pkill", "killall", "lsof"} {
+		if err := writeProgram(h, BinDir+"/"+n, tools); err != nil {
+			return err
+		}
+	}
+	// Login shells reorder PATH; put it back.
+	for _, f := range []string{".zprofile", ".bash_profile"} {
+		if err := writeOnce(h, f, "export PATH=\"$CONTAIN_PATH\"\n"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeProgram(h *os.Root, name string, b []byte) error {
+	if err := writeAtomic(h, name, b, time.Time{}); err != nil {
+		return err
+	}
+	return h.Chmod(name, 0o700)
+}
+
+func writeOnce(h *os.Root, name, text string) error {
+	if _, err := h.Lstat(name); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return writeAtomic(h, name, []byte(text), time.Time{})
+}
+
+// WriteGitShim adds a git command that works on a copy of the project's git
+// settings.
+func WriteGitShim(h *os.Root, config []byte) error {
+	if err := RemoveGitCopy(h); err != nil {
+		return err
+	}
+	for _, d := range []string{gitCopy, gitCopy + "/.git"} {
+		if err := h.Mkdir(d, 0o700); err != nil {
 			return err
 		}
 	}
 	if err := writeAtomic(h, GitCopy, config, time.Time{}); err != nil {
 		return err
 	}
-	if err := writeAtomic(h, BinDir+"/git", gitShim, time.Time{}); err != nil {
-		return err
-	}
-	if err := h.Chmod(BinDir+"/git", 0o700); err != nil {
-		return err
-	}
-	// Login shells reorder PATH; put the folder back in front.
-	for _, f := range []string{".zprofile", ".bash_profile"} {
-		if _, err := h.Lstat(f); errors.Is(err, os.ErrNotExist) {
-			if err := writeAtomic(h, f, []byte("export PATH=\"$HOME/"+BinDir+":$PATH\"\n"), time.Time{}); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return writeProgram(h, BinDir+"/git", gitShim)
 }
 
-// RemoveGitShim is used when the feature is off.
-func RemoveGitShim(h *os.Root) error {
-	return errors.Join(h.RemoveAll(gitCopy), h.RemoveAll(BinDir))
+func RemoveGitCopy(h *os.Root) error { return h.RemoveAll(gitCopy) }
+
+const notesMark = "<!-- written by contain; delete this line to keep your own version -->"
+
+// WriteNotes tells Claude what is different here, so it does not waste time
+// finding out. It is advice only; the lock does not depend on it.
+func WriteNotes(h *os.Root) error {
+	const name = ".claude/CLAUDE.md"
+	if b, _, err := readRegular(h, name); err == nil && !strings.HasPrefix(string(b), notesMark) {
+		return nil
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return writeAtomic(h, name, []byte(notesMark+`
+# You are running inside contain
+
+Only the project folder, your home folder and $TMPDIR can be written.
+
+- Use $TMPDIR for temporary files. /tmp is blocked.
+- Dev servers and tests on localhost work normally. Ports used by the user's
+  other programs, and database ports, are blocked. If you need one, ask the user
+  to run "contain port <number>" and restart.
+- "ps", "pgrep", "pkill", "lsof -i :PORT" and "open http://localhost:PORT" work,
+  for processes you started. "open" asks the user first.
+- New sites ask the user for approval. If one is refused, do not retry it.
+- Some secret files such as .env may be hidden. If you need one, ask the user to
+  run "contain show <file>" and restart.
+- "brew install", Docker, sudo and pushing with the user's git login are not
+  available. Ask the user to do those.
+`), time.Time{})
 }

@@ -46,3 +46,17 @@ func Site(ctx context.Context, agent, site, project string, own bool) Answer {
 	}
 	return Block
 }
+
+// Open asks whether to show a local page in the user's browser.
+func Open(ctx context.Context, agent, url string) bool {
+	const script = `on run argv
+	set r to display dialog (item 1 of argv) with title "contain" buttons {"Open", "Don't open"} default button "Don't open" giving up after 60
+	if gave up of r then return ""
+	return button returned of r
+end run`
+	ctx, cancel := context.WithTimeout(ctx, 70*time.Second)
+	defer cancel()
+	msg := agent + " wants to open this page in your browser:\n\n" + url + "\n\nThe page comes from a server it started. Your browser is not locked, so the page can connect to any site."
+	out, err := exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script, msg).Output()
+	return err == nil && strings.TrimSpace(string(out)) == "Open"
+}

@@ -7,6 +7,7 @@ package lock
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,7 +31,9 @@ type Spec struct {
 	Show       []string // exceptions to Hide
 	Protect    []string // patterns inside Workdir that cannot be changed
 	ProxyPort  int      // the only network destination
-	LocalPorts []int    // extra ports on this Mac the user opened
+	LocalPorts []int    // ports of other programs on this Mac that the user opened
+	Servers    bool     // the agent may run servers on this Mac and connect to them
+	BusyPorts  []int    // ports other programs were using when the session started
 	TTY        string   // the agent's own terminal, if it has one
 	Marker     string   // identifies processes in this lock, see Members
 	Writable   []string // single files that may be changed although Protect covers them
@@ -46,13 +49,14 @@ var systemRead = []string{
 	"/private/var/db/dyld", "/private/var/db/timezone",
 	"/opt/homebrew/bin", "/opt/homebrew/sbin", "/opt/homebrew/lib", "/opt/homebrew/libexec",
 	"/opt/homebrew/opt", "/opt/homebrew/Cellar", "/opt/homebrew/Frameworks",
-	"/opt/homebrew/include", "/opt/homebrew/share",
+	"/opt/homebrew/include", "/opt/homebrew/share", "/opt/homebrew/Library",
 	"/opt/homebrew/etc/ca-certificates", "/opt/homebrew/etc/openssl@3",
 	"/usr/local/bin", "/usr/local/lib", "/usr/local/libexec", "/usr/local/opt", "/usr/local/Cellar",
 	"/usr/local/Frameworks", "/usr/local/include", "/usr/local/share", "/usr/local/go",
 }
 
 var systemFiles = []string{
+	"/private/etc/hosts", // makes the name "localhost" work without real name lookups
 	"/private/etc/ssl/cert.pem", "/private/etc/ssl/openssl.cnf", "/private/etc/localtime",
 	"/private/etc/paths", "/private/etc/profile", "/private/etc/bashrc",
 	"/private/etc/zshenv", "/private/etc/zprofile", "/private/etc/zshrc",
@@ -79,6 +83,15 @@ var sysctls = []string{
 	"machdep.ptrauth_enabled", "security.mac.lockdown_mode_state", "sysctl.proc_cputype", "sysctl.proc_translated",
 	"vm.loadavg", "vm.pagesize", "vm.swapusage",
 }
+
+// Contain's own proxies listen in this range, so that one session can always be
+// kept away from the proxy, and the approved sites, of another.
+const FirstProxyPort, LastProxyPort = 18900, 18999
+
+// SensitivePorts stay closed even when nothing listens there yet: remote login,
+// name lookup, file and screen sharing, Docker, proxies, browser control and
+// databases. local_ports opens them one by one.
+var SensitivePorts = []int{22, 53, 88, 445, 548, 631, 1080, 1433, 2375, 2376, 3128, 3306, 5353, 5432, 5900, 6379, 7890, 8118, 9050, 9200, 9222, 27017}
 
 func q(s string) string { return `"` + s + `"` } // inputs are validated in check()
 
@@ -145,6 +158,9 @@ func Profile(s Spec) (string, error) {
 	// narrow it: either would expose every program's environment variables.
 	w("(deny process-info*)\n(allow process-info* (target self))")
 	w("(allow system-sched (target self))")
+	// This Mac's network addresses, which dev servers print at start. macOS hides
+	// the hardware address from programs without a further permission.
+	w("(allow sysctl-read (sysctl-name \"net.routetable.0.0.3.0\"))")
 	w("(allow sysctl-read (sysctl-name-prefix \"hw.optional.\") (sysctl-name-prefix \"hw.perflevel\") (sysctl-name-prefix \"machdep.cpu.\")\n  %s)", list("sysctl-name", sysctls))
 
 	w("\n;; Programs and libraries: read and run, never change.")
@@ -183,12 +199,34 @@ func Profile(s Spec) (string, error) {
 
 	w("\n;; Network: the approval proxy on this Mac and nothing else, not even DNS.")
 	w("(allow network-outbound (remote ip \"localhost:%d\"))", s.ProxyPort)
-	for _, p := range s.LocalPorts {
-		if p < 1 || p > 65535 {
-			return "", fmt.Errorf("lock: bad local port %d", p)
+	if s.Servers {
+		w(";; Servers the agent starts itself. Seatbelt cannot tell whose server a port")
+		w(";; belongs to, so ports of other programs are closed one by one, for connecting")
+		w(";; and also for listening, which could intercept what is meant for them.")
+		w("(allow network-bind (local tcp \"*:*\"))")
+		w("(allow network-inbound (local tcp \"localhost:*\"))")
+		w("(allow network-outbound (remote tcp \"localhost:*\"))")
+		closed := map[int]bool{}
+		for _, p := range slices.Concat(SensitivePorts, s.BusyPorts) {
+			closed[p] = true
 		}
-		w("(allow network-outbound (remote ip \"localhost:%d\"))", p)
-		w("(allow network-bind network-inbound (local ip \"localhost:%d\"))", p)
+		for p := FirstProxyPort; p <= LastProxyPort; p++ {
+			closed[p] = true
+		}
+		delete(closed, s.ProxyPort)
+		for _, p := range slices.Sorted(maps.Keys(closed)) {
+			w("(deny network-outbound (remote tcp \"localhost:%d\"))", p)
+			w("(deny network-bind (local tcp \"*:%d\"))", p)
+		}
+		w("(deny network-bind (local tcp \"*:%d\"))", s.ProxyPort)
+	}
+	for _, p := range s.LocalPorts {
+		if p < 1 || p > 65535 || p >= FirstProxyPort && p <= LastProxyPort {
+			return "", fmt.Errorf("lock: port %d cannot be opened", p)
+		}
+		w("(allow network-outbound (remote tcp \"localhost:%d\"))", p)
+		w("(allow network-bind (local tcp \"*:%d\"))", p)
+		w("(allow network-inbound (local tcp \"localhost:%d\"))", p)
 	}
 	w(";; Private sockets between the agent's own processes.")
 	w("(allow network-bind network-inbound (local unix-socket %s))", list("subpath", writable))
@@ -197,6 +235,10 @@ func Profile(s Spec) (string, error) {
 	w("\n;; System services: user names only. The clipboard, Keychain, screen, app")
 	w(";; launching, Apple Events, preferences and background jobs all stay blocked.")
 	w("(allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\"))")
+	w(";; File watching. macOS itself only reports files this process may read.")
+	w("(allow mach-lookup (global-name \"com.apple.FSEvents\"))")
+	w(";; The parts of a test browser (Chromium) finding each other.")
+	w("(allow mach-register mach-lookup (global-name-regex #\"^org\\.chromium\\.\"))")
 	w("(allow ipc-posix-sem)")
 	w(";; Serial number and hardware IDs. macOS allows this unless told otherwise.")
 	w("(deny iokit-get-properties)")
@@ -274,3 +316,6 @@ func Available() error {
 	}
 	return nil
 }
+
+// SystemPrograms lists the shared program folders every agent can use.
+func SystemPrograms() []string { return slices.Clone(systemRead) }

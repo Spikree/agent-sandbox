@@ -71,6 +71,9 @@ func (a *app) open(home string) (*session, error) {
 	if s.home, err = os.OpenRoot(home); err != nil {
 		return nil, err
 	}
+	if err := agent.WriteTools(s.home); err != nil {
+		return nil, err
+	}
 	f, err := os.OpenFile(a.state("session.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
@@ -93,7 +96,7 @@ func (a *app) open(home string) (*session, error) {
 		}
 	}
 	if s.git == nil {
-		if err := agent.RemoveGitShim(s.home); err != nil {
+		if err := agent.RemoveGitCopy(s.home); err != nil {
 			s.close()
 			return nil, err
 		}

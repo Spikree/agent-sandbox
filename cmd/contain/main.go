@@ -13,6 +13,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,6 +35,10 @@ const usage = `contain runs an AI coding agent so it can only reach the folder y
   contain check             test the lock in this folder without starting an agent
   contain allow <site>      approve a site for this folder, e.g. registry.npmjs.org
   contain disallow <site>   take that approval back
+  contain show <file>       let an agent read a hidden file here, e.g. .env
+  contain hide <file>       hide it again
+  contain port <number>     let an agent use another program on this Mac, e.g. a database
+  contain unport <number>   take that back
   contain log               show the connections made from this folder
   contain config            open the settings file
   contain version
@@ -43,6 +48,8 @@ type app struct {
 	home, data, work, id string
 	cfg                  config.Config
 	eff                  config.Effective
+	saved                config.Saved
+	tools                []string // developer tools in the user's home folder
 }
 
 func (a *app) path(p ...string) string { return filepath.Join(append([]string{a.data}, p...)...) }
@@ -75,7 +82,7 @@ func run(args []string) (int, error) {
 		return 0, nil
 	case "config":
 		return 0, openConfig()
-	case "claude", "status", "check", "log", "allow", "disallow":
+	case "claude", "status", "check", "log", "allow", "disallow", "show", "hide", "port", "unport":
 	case "codex":
 		return 1, errors.New("Codex is not supported yet, only Claude Code is")
 	default:
@@ -96,7 +103,13 @@ func run(args []string) (int, error) {
 		return 0, a.showLog()
 	}
 	if len(args) != 2 {
-		return 2, fmt.Errorf("use: contain %s <site>", args[0])
+		return 2, fmt.Errorf("use: contain %s <%s>", args[0], map[string]string{"allow": "site", "disallow": "site", "show": "file", "hide": "file", "port": "number", "unport": "number"}[args[0]])
+	}
+	switch args[0] {
+	case "show", "hide":
+		return 0, a.showFile(args[1], args[0] == "show")
+	case "port", "unport":
+		return 0, a.openPort(args[1], args[0] == "port")
 	}
 	return 0, a.approve(args[1], args[0] == "allow")
 }
@@ -143,15 +156,19 @@ func newApp() (*app, error) {
 	if a.cfg, err = config.Load(a.path("config.toml")); err != nil {
 		return nil, err
 	}
-	ap, err := config.LoadApprovals(a.path("approvals.json"))
+	ap, err := config.LoadSaved(a.path("approvals.json"))
 	if err != nil {
 		return nil, err
 	}
-	a.eff = a.cfg.For(a.work, ap[a.work], folder.Canonical)
+	a.saved = ap[a.work]
+	a.eff = a.cfg.For(a.work, a.saved, folder.Canonical)
 	for i, f := range a.eff.ReadOnlyFolders {
 		if a.eff.ReadOnlyFolders[i], err = folder.Check(f, home, data); err != nil {
 			return nil, fmt.Errorf("read_only_folders: %w", err)
 		}
+	}
+	if a.eff.On.HomeTools {
+		a.tools = agent.HomeTools(home)
 	}
 	return a, nil
 }
@@ -159,9 +176,15 @@ func newApp() (*app, error) {
 func (a *app) spec(programs string, proxyPort int, tty string) (lock.Spec, error) {
 	s := lock.Spec{
 		Workdir: a.work, Home: a.path("projects", a.id, "home"), Tmp: a.path("projects", a.id, "tmp"),
-		Programs: []string{programs}, ReadOnly: a.eff.ReadOnlyFolders,
+		Programs: append([]string{programs}, a.tools...), ReadOnly: a.eff.ReadOnlyFolders,
 		Hide: a.eff.Hide, Show: a.eff.Show, Protect: a.eff.Protect,
-		ProxyPort: proxyPort, LocalPorts: a.eff.LocalPorts, TTY: tty,
+		ProxyPort: proxyPort, LocalPorts: a.eff.LocalPorts, TTY: tty, Servers: a.eff.On.LocalServers,
+	}
+	if s.Servers {
+		var err error
+		if s.BusyPorts, err = lock.BusyPorts(); err != nil {
+			return s, err
+		}
 	}
 	for _, d := range []string{s.Home, s.Tmp} {
 		if err := folder.EnsureRealDir(d); err != nil {
@@ -175,11 +198,16 @@ func (a *app) spec(programs string, proxyPort int, tty string) (lock.Spec, error
 // shell are not passed on unless named in pass_env.
 func (a *app) env(s lock.Spec, extra []string) []string {
 	proxyURL := fmt.Sprintf("http://127.0.0.1:%d", s.ProxyPort)
+	path := agent.Path(os.Getenv("PATH"), filepath.Join(s.Home, agent.BinDir), append(lock.SystemPrograms(), a.tools...))
+	const local = "localhost,127.0.0.1,::1"
 	env := []string{
-		"PATH=" + filepath.Join(s.Home, agent.BinDir) + ":/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+		"PATH=" + path, "CONTAIN_PATH=" + path, "CONTAIN_HELPER=" + proxyURL, "NO_PROXY=" + local, "no_proxy=" + local,
 		"HOME=" + s.Home, "TMPDIR=" + s.Tmp, "SHELL=/bin/zsh", "CONTAIN=1", "CONTAIN_WORK=" + a.work,
 		"HTTPS_PROXY=" + proxyURL, "https_proxy=" + proxyURL, "HTTP_PROXY=" + proxyURL, "http_proxy=" + proxyURL,
 		"NODE_USE_ENV_PROXY=1", "GIT_TEMPLATE_DIR=", "GIT_CONFIG_SYSTEM=" + filepath.Join(s.Home, agent.GitIdentityFile),
+	}
+	if slices.ContainsFunc(a.tools, func(t string) bool { return strings.HasSuffix(t, "/.rustup/toolchains") }) {
+		env = append(env, "RUSTUP_HOME="+filepath.Join(a.home, ".rustup"))
 	}
 	if a.eff.On.GoDownloads {
 		// Go programs normally ask a macOS service to check certificates. That
@@ -201,6 +229,9 @@ func (a *app) claude(args []string) (int, error) {
 	}
 	bin, programs, err := agent.Claude()
 	if err != nil {
+		return 1, err
+	}
+	if err := a.askHidden(); err != nil {
 		return 1, err
 	}
 	logf, err := proxy.OpenLog(a.logPath())
@@ -243,6 +274,7 @@ func (a *app) claude(args []string) (int, error) {
 	}
 	defer ses.close()
 	s.Marker, s.Writable = ses.marker, ses.writable
+	px.Helper = &helper{ctx: ctx, marker: ses.marker}
 	profile, err := lock.Profile(s)
 	if err != nil {
 		return 1, err
@@ -325,14 +357,45 @@ func (a *app) check() error {
 	return nil
 }
 
+func (a *app) edit(f func(*config.Saved)) error {
+	return config.EditSaved(a.path("approvals.json"), a.work, f)
+}
+
 func (a *app) save(site string, add bool) error {
-	return config.EditApprovals(a.path("approvals.json"), a.work, func(s []string) []string {
-		s = slices.DeleteFunc(s, func(x string) bool { return x == site })
-		if add {
-			s = append(s, site)
-		}
-		return s
-	})
+	return a.edit(func(s *config.Saved) { s.Sites = config.Toggle(s.Sites, site, add) })
+}
+
+func (a *app) showFile(name string, show bool) error {
+	if err := lock.CheckPattern(name); err != nil {
+		return err
+	}
+	if err := a.edit(func(s *config.Saved) {
+		s.Show, s.Hidden = config.Toggle(s.Show, name, show), config.Toggle(s.Hidden, name, !show)
+	}); err != nil {
+		return err
+	}
+	if show {
+		fmt.Printf("Agents may now read %s in %s. Restart a running agent.\n", name, a.work)
+	} else {
+		fmt.Printf("%s is no longer shown because of an earlier answer. Restart a running agent.\n", name)
+	}
+	return nil
+}
+
+func (a *app) openPort(arg string, open bool) error {
+	n, err := strconv.Atoi(arg)
+	if err != nil || n < 1 || n > 65535 || n >= lock.FirstProxyPort && n <= lock.LastProxyPort {
+		return fmt.Errorf("%q is not a port that can be opened", arg)
+	}
+	if err := a.edit(func(s *config.Saved) { s.Ports = config.Toggle(s.Ports, n, open) }); err != nil {
+		return err
+	}
+	if open {
+		fmt.Printf("Agents in %s may now use whatever runs on port %d. Restart a running agent.\n", a.work, n)
+	} else {
+		fmt.Printf("Port %d is closed again, unless your settings file opens it.\n", n)
+	}
+	return nil
 }
 
 func (a *app) approve(arg string, add bool) error {
@@ -348,7 +411,7 @@ func (a *app) approve(arg string, add bool) error {
 		return nil
 	}
 	fmt.Printf("%s is no longer approved from the pop-up or \"contain allow\" for %s.\n", site, a.work)
-	if slices.Contains(a.cfg.For(a.work, nil, folder.Canonical).Sites, site) {
+	if slices.Contains(a.cfg.For(a.work, config.Saved{}, folder.Canonical).Sites, site) {
 		fmt.Println("It is still approved in your settings file. Run \"contain config\" to remove it there.")
 	}
 	return nil
@@ -369,7 +432,8 @@ An agent here can
   read                %s
   connect to          %s
   other sites         %s
-  use local ports     %s
+  run local servers   %s
+  use local programs  %s
   see variables       %s
 
 Conveniences (change them with "contain config")
@@ -377,6 +441,7 @@ Conveniences (change them with "contain config")
   git_identity        %s
   remember_choices    %s
   go_downloads        %s
+  home_tools          %s
   home_network        %s
 
 In this folder it cannot
@@ -388,9 +453,10 @@ It cannot reach your other files, Keychain, clipboard, screen or other apps.
 Anything it can read, it can send to the sites above, and the agent's maker
 sees your messages and whatever the agent reads.
 `, a.work, list(a.eff.ReadOnlyFolders), list(slices.Concat(agent.ClaudeSites, a.eff.Sites)), unknown[a.eff.UnknownSites],
+		onOff(a.eff.On.LocalServers, "yes, except on ports your other programs use"),
 		list(strings.Fields(strings.Trim(fmt.Sprint(a.eff.LocalPorts), "[]"))), list(a.eff.PassEnv),
 		onOff(a.eff.On.GitSetup, "on"), onOff(a.eff.On.GitIdentity, "on"), onOff(a.eff.On.RememberChoices, "on"),
-		onOff(a.eff.On.GoDownloads, "on"), onOff(a.eff.On.HomeNetwork, "ask first"),
+		onOff(a.eff.On.GoDownloads, "on"), onOff(a.eff.On.HomeTools, "on"), onOff(a.eff.On.HomeNetwork, "ask first"),
 		list(a.eff.Hide), list(a.eff.Show), list(a.eff.Protect))
 	return nil
 }

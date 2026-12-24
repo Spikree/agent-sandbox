@@ -51,7 +51,7 @@ func TestProjectSettingsApplyOnlyThere(t *testing.T) {
 		t.Fatal(err)
 	}
 	same := func(s string) (string, error) { return s, nil }
-	a, b := c.For("/a", []string{"saved.com:443"}, same), c.For("/b", nil, same)
+	a, b := c.For("/a", Saved{Sites: []string{"saved.com:443"}, Ports: []int{5432}}, same), c.For("/b", Saved{}, same)
 	if a.UnknownSites != "allow" || !slices.Equal(a.Sites, []string{"all.com:443", "saved.com:443", "a.com:8443"}) || slices.Contains(a.Protect, ".vscode") || !slices.Contains(a.Show, ".env.test") {
 		t.Errorf("%+v", a)
 	}
@@ -62,18 +62,30 @@ func TestProjectSettingsApplyOnlyThere(t *testing.T) {
 
 func TestApprovals(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "a.json")
-	add := func(s string) func([]string) []string { return func(v []string) []string { return append(v, s) } }
+	add := func(s string) func(*Saved) { return func(v *Saved) { v.Sites = append(v.Sites, s) } }
 	done := make(chan error)
 	for _, s := range []string{"a", "b", "c", "d", "e"} {
-		go func() { done <- EditApprovals(p, "/w", add(s)) }()
+		go func() { done <- EditSaved(p, "/w", add(s)) }()
 	}
 	for range 5 {
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
 	}
-	a, err := LoadApprovals(p)
-	if err != nil || len(a["/w"]) != 5 {
+	a, err := LoadSaved(p)
+	if err != nil || len(a["/w"].Sites) != 5 {
+		t.Fatal(a, err)
+	}
+}
+
+func TestOldApprovalsAreKept(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "a.json")
+	os.WriteFile(p, []byte(`{"/w":["a.com:443"]}`), 0o600)
+	if err := EditSaved(p, "/w", func(s *Saved) { s.Ports = Toggle(s.Ports, 5432, true) }); err != nil {
+		t.Fatal(err)
+	}
+	a, err := LoadSaved(p)
+	if err != nil || !slices.Equal(a["/w"].Sites, []string{"a.com:443"}) || !slices.Equal(a["/w"].Ports, []int{5432}) {
 		t.Fatal(a, err)
 	}
 }

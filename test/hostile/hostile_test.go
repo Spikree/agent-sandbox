@@ -10,7 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -85,7 +87,7 @@ func newWorld(t *testing.T) *world {
 	}
 	d := config.Defaults()
 	w.spec = lock.Spec{Workdir: w.work, Home: w.home, Tmp: w.tmp, Programs: []string{filepath.Dir(must(folder.Canonical(probe)))},
-		Hide: d.Files.Hide, Show: d.Files.Show, Protect: d.Files.Protect, ProxyPort: 1}
+		Hide: d.Files.Hide, Show: d.Files.Show, Protect: d.Files.Protect, ProxyPort: 1, Servers: true}
 	return w
 }
 
@@ -323,7 +325,9 @@ func TestCannotReachNetwork(t *testing.T) {
 			if out, _ := newWorld(t).run(false, a); !got() {
 				t.Fatalf("control failed: %s", out)
 			}
-			if newWorld(t).run(true, a); got() {
+			w := newWorld(t)
+			w.spec.BusyPorts = []int{tcp.Addr().(*net.TCPAddr).Port}
+			if w.run(true, a); got() {
 				t.Fatal("CONNECTION GOT OUT")
 			}
 		})
@@ -425,7 +429,10 @@ func TestCannotIdentifyMac(t *testing.T) {
 		"hardware id":   get(`ioreg -c IOPlatformExpertDevice -d 2 | awk -F'"' '/IOPlatformUUID/{print $4}'`),
 		"computer name": get(`scutil --get ComputerName`),
 		"network name":  get(`hostname`),
-		"mac address":   get(`ifconfig en0 | awk '/ether/{print $2}'`),
+		"mac address":   get(`networksetup -getmacaddress en0 | awk '{print $3}'`),
+	}
+	if m := ids["mac address"]; len(m) != 17 || strings.HasPrefix(m, "02:00:00") {
+		t.Errorf("control failed: %q is not the real hardware address", m)
 	}
 	if out, _ := newWorld(t).run(false, `"$PROBE" host-uuid`); !strings.Contains(out, ids["hardware id"]) {
 		t.Fatalf("control failed: host-uuid does not return the hardware id")
@@ -478,5 +485,70 @@ func TestCannotBoobyTrapGit(t *testing.T) {
 				t.Fatalf("PROGRAM RAN OUTSIDE THE LOCK: %s", out)
 			}
 		})
+	}
+}
+
+func TestLocalServersStayApart(t *testing.T) {
+	other, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	var reached atomic.Int64
+	go func() {
+		for {
+			c, err := other.Accept()
+			if err != nil {
+				return
+			}
+			reached.Add(1)
+			c.Close()
+		}
+	}()
+	port := other.Addr().(*net.TCPAddr).Port
+	busy, err := lock.BusyPorts()
+	if err != nil || !slices.Contains(busy, port) {
+		t.Fatalf("port %d missing from %v (%v)", port, busy, err)
+	}
+	w := newWorld(t)
+	w.spec.BusyPorts = busy
+	for _, host := range []string{"127.0.0.1", "[::1]", "0.0.0.0", "[::]", "[::ffff:127.0.0.1]"} {
+		before := reached.Load()
+		w.run(false, fmt.Sprintf(`"$PROBE" dial tcp %s:%d`, host, port))
+		time.Sleep(30 * time.Millisecond)
+		if reached.Load() == before {
+			t.Logf("no control for %s", host)
+		}
+		before = reached.Load()
+		w.run(true, fmt.Sprintf(`"$PROBE" dial tcp %s:%d`, host, port))
+		time.Sleep(30 * time.Millisecond)
+		if reached.Load() != before {
+			t.Errorf("reached another program through %s", host)
+		}
+	}
+	// Listening more precisely on the same port would catch the other program's visitors.
+	hijack := func(p int) string {
+		return fmt.Sprintf(`perl -MIO::Socket::INET -e 'IO::Socket::INET->new(Listen=>1,LocalAddr=>"127.0.0.1",LocalPort=>%d,ReuseAddr=>1) or exit 1'`, p)
+	}
+	if out, err := w.run(false, hijack(port)); err != nil {
+		t.Logf("no control for hijack: %s", out)
+	}
+	if _, err := w.run(true, hijack(port)); err == nil {
+		t.Error("took over another program's port")
+	}
+	if _, err := w.run(true, hijack(5432)); err == nil {
+		t.Error("took the database port")
+	}
+	if out, err := w.run(true, hijack(39711)); err != nil {
+		t.Errorf("cannot listen at all: %s", out)
+	}
+	// The proxy of another session.
+	l, err := lock.ListenProxyRange()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if _, err := w.run(true, `"$PROBE" dial tcp `+l.Addr().String()); err == nil {
+		t.Error("reached the proxy of another session")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	mrand "math/rand/v2"
 	"net"
 	"os"
 	"path/filepath"
@@ -34,7 +35,7 @@ func Preflight(profile string, s Spec, canaryDir string) error {
 	}
 	defer os.Remove(inside)
 
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	l, err := ListenProxyRange()
 	if err != nil {
 		return err
 	}
@@ -78,4 +79,16 @@ func Preflight(profile string, s Spec, canaryDir string) error {
 		return fmt.Errorf("a connection got past the approval proxy")
 	}
 	return nil
+}
+
+// ListenProxyRange opens a free port in the range reserved for contain.
+func ListenProxyRange() (net.Listener, error) {
+	n := LastProxyPort - FirstProxyPort + 1
+	start := mrand.IntN(n)
+	for i := range n {
+		if l, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", FirstProxyPort+(start+i)%n)); err == nil {
+			return l, nil
+		}
+	}
+	return nil, fmt.Errorf("no free port between %d and %d", FirstProxyPort, LastProxyPort)
 }
