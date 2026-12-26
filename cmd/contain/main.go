@@ -31,6 +31,7 @@ var version = "dev"
 const usage = `contain runs an AI coding agent so it can only reach the folder you are in.
 
   contain claude [...]      start Claude Code in this folder, locked
+  contain init              only make contain.toml, to set the rules before the first start
   contain status            show what an agent can and cannot reach here
   contain check             test the lock in this folder without starting an agent
   contain allow <site>      approve a site for this folder, e.g. registry.npmjs.org
@@ -49,7 +50,10 @@ type app struct {
 	cfg                  config.Config
 	eff                  config.Effective
 	saved                config.Saved
-	tools                []string // developer tools in the user's home folder
+	file                 *config.Project // the project's contain.toml, as written
+	asks                 []config.Grant  // what it asks for that has no yes yet
+	agreed               []string        // what it asks for that has one
+	tools                []string        // developer tools in the user's home folder
 }
 
 func (a *app) path(p ...string) string { return filepath.Join(append([]string{a.data}, p...)...) }
@@ -82,7 +86,7 @@ func run(args []string) (int, error) {
 		return 0, nil
 	case "config":
 		return 0, openConfig()
-	case "claude", "status", "check", "log", "allow", "disallow", "show", "hide", "port", "unport":
+	case "init", "claude", "status", "check", "log", "allow", "disallow", "show", "hide", "port", "unport":
 	case "codex":
 		return 1, errors.New("Codex is not supported yet, only Claude Code is")
 	default:
@@ -93,6 +97,12 @@ func run(args []string) (int, error) {
 		return 1, err
 	}
 	switch args[0] {
+	case "init":
+		if err := config.Init(a.work); err != nil {
+			return 1, err
+		}
+		fmt.Printf("Created %s. Edit it, then run \"contain claude\".\n", filepath.Join(a.work, config.ProjectFile))
+		return 0, nil
 	case "claude":
 		return a.claude(args[1:])
 	case "status":
@@ -166,23 +176,17 @@ func newApp() (*app, error) {
 		return nil, err
 	}
 	a.saved = ap[a.work]
-	a.eff = a.cfg.For(a.work, a.saved, folder.Canonical)
-	for i, f := range a.eff.ReadOnlyFolders {
-		if a.eff.ReadOnlyFolders[i], err = folder.Check(f, home, data); err != nil {
-			return nil, fmt.Errorf("read_only_folders: %w", err)
-		}
+	if a.file, err = a.cfg.LoadProject(a.work, home); err != nil {
+		return nil, err
 	}
-	if a.eff.On.HomeTools {
-		a.tools = agent.HomeTools(home)
-	}
-	return a, nil
+	return a, a.settle()
 }
 
 func (a *app) spec(programs string, proxyPort int, tty string) (lock.Spec, error) {
 	s := lock.Spec{
 		Workdir: a.work, Home: a.path("projects", a.id, "home"), Tmp: a.path("projects", a.id, "tmp"),
 		Programs: append([]string{programs}, a.tools...), ReadOnly: a.eff.ReadOnlyFolders, Shared: a.shared(),
-		Hide: a.eff.Hide, Show: a.eff.Show, Protect: slices.Concat(a.eff.Protect, a.eff.ReadOnly),
+		Hide: a.eff.Hide, Show: a.eff.Show, Protect: slices.Concat(a.eff.Protect, a.eff.ReadOnly, []string{config.ProjectFile}),
 		ProxyPort: proxyPort, LocalPorts: a.eff.LocalPorts, TTY: tty, Servers: a.eff.On.LocalServers,
 	}
 	if s.Servers {
@@ -190,6 +194,9 @@ func (a *app) spec(programs string, proxyPort int, tty string) (lock.Spec, error
 		if s.BusyPorts, err = lock.BusyPorts(); err != nil {
 			return s, err
 		}
+	}
+	if err := a.dockerSpec(&s); err != nil {
+		return s, err
 	}
 	for _, d := range []string{s.Home, s.Tmp} {
 		if err := folder.EnsureRealDir(d); err != nil {
@@ -219,6 +226,7 @@ func (a *app) env(s lock.Spec, extra []string) []string {
 		// service stays blocked; this makes them check against a file instead.
 		env = append(env, "SSL_CERT_FILE=/private/etc/ssl/cert.pem", "GODEBUG=x509sslcertoverrideplatform=1")
 	}
+	env = append(env, dockerEnv(s)...)
 	pass := append([]string{"TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "USER", "LOGNAME"}, a.eff.PassEnv...)
 	for _, k := range pass {
 		if v, ok := os.LookupEnv(k); ok {
@@ -236,6 +244,12 @@ func (a *app) claude(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	if err := a.createProject(); err != nil {
+		return 1, err
+	}
+	if err := a.askProject(); err != nil {
+		return 1, err
+	}
 	if err := a.askHidden(); err != nil {
 		return 1, err
 	}
@@ -248,7 +262,7 @@ func (a *app) claude(args []string) (int, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	px := &proxy.Proxy{Log: logf, Policy: &proxy.Policy{
-		Unknown: a.eff.UnknownSites, Sites: slices.Concat(agent.ClaudeSites, a.eff.Sites),
+		Unknown: a.eff.UnknownSites, Sites: slices.Concat(agent.ClaudeSites, a.eff.Sites, a.dockerSites()),
 		OwnNetwork: a.eff.On.HomeNetwork,
 		Ask: func(_ context.Context, site string, own bool) ask.Answer {
 			return ask.Site(ctx, "Claude Code", site, filepath.Base(a.work), own)
@@ -279,6 +293,9 @@ func (a *app) claude(args []string) (int, error) {
 	}
 	defer ses.close()
 	s.Marker, s.Writable = ses.marker, ses.writable
+	if err := a.dockerConfig(s, ses.home); err != nil {
+		return 1, err
+	}
 	h := &helper{ctx: ctx, marker: ses.marker, brewMode: a.eff.Risks.BrewInstall, note: px.Note}
 	gw, gitConfig := a.gateway(ctx, px)
 	if gw != nil {
@@ -357,11 +374,17 @@ func (a *app) afterwards(px *proxy.Proxy, start time.Time, guarded []string) {
 // is most likely a typing mistake.
 func (a *app) unmatched() []string {
 	var out []string
+	var mine [][]string
+	if a.file != nil {
+		mine = append(mine, a.file.ReadOnly)
+	}
 	for dir, p := range a.cfg.Projects {
-		if d, err := folder.Canonical(dir); err != nil || d != a.work {
-			continue
+		if d, err := folder.Canonical(dir); err == nil && d == a.work {
+			mine = append(mine, p.ReadOnly)
 		}
-		for _, pat := range p.ReadOnly {
+	}
+	for _, pats := range mine {
+		for _, pat := range pats {
 			m, err := lock.Matcher(a.work, []string{pat})
 			if err != nil {
 				continue // already refused when the settings were read
@@ -461,7 +484,7 @@ func (a *app) approve(arg string, add bool) error {
 	}
 	fmt.Printf("%s is no longer approved from the pop-up or \"contain allow\" for %s.\n", site, a.work)
 	if slices.Contains(a.cfg.For(a.work, config.Saved{}, folder.Canonical).Sites, site) {
-		fmt.Println("It is still approved in your settings file. Run \"contain config\" to remove it there.")
+		fmt.Println("It is still approved in your settings file (\"contain config\") or this project's contain.toml.")
 	}
 	return nil
 }
@@ -474,7 +497,19 @@ func (a *app) status() error {
 		return strings.Join(v, ", ")
 	}
 	unknown := map[string]string{"ask": "ask you with a pop-up", "block": "blocked", "allow": "ALL ALLOWED - an agent can send this project anywhere"}
+	project := "none yet (the first start makes contain.toml)"
+	if a.file != nil {
+		project = config.ProjectFile
+		if len(a.asks) > 0 {
+			var keys []string
+			for _, g := range a.asks {
+				keys = append(keys, g.Key)
+			}
+			project += ", except what still needs your yes: " + strings.Join(keys, ", ")
+		}
+	}
 	fmt.Printf(`Folder:  %s
+Project settings:  %s
 
 An agent here can
   read and change     everything in this folder, except as listed below
@@ -497,6 +532,7 @@ Risky options, off unless you switch them on
   git_push            %s
   brew_install        %s
   shared_tmp          %s
+  docker              %s
 
 In this folder it cannot
   read                %s
@@ -507,12 +543,12 @@ In this folder it cannot
 It cannot reach your other files, Keychain, clipboard, screen or other apps.
 Anything it can read, it can send to the sites above, and the agent's maker
 sees your messages and whatever the agent reads.
-`, a.work, list(a.eff.ReadOnlyFolders), list(slices.Concat(agent.ClaudeSites, a.eff.Sites)), unknown[a.eff.UnknownSites],
+`, a.work, project, list(a.eff.ReadOnlyFolders), list(slices.Concat(agent.ClaudeSites, a.eff.Sites)), unknown[a.eff.UnknownSites],
 		onOff(a.eff.On.LocalServers, "yes, except on ports your other programs use"),
 		list(strings.Fields(strings.Trim(fmt.Sprint(a.eff.LocalPorts), "[]"))), list(a.eff.PassEnv),
 		onOff(a.eff.On.GitSetup, "on"), onOff(a.eff.On.GitIdentity, "on"), onOff(a.eff.On.RememberChoices, "on"),
 		onOff(a.eff.On.GoDownloads, "on"), onOff(a.eff.On.HomeTools, "on"), onOff(a.eff.On.HomeNetwork, "ask first"),
-		a.eff.Risks.GitPush, a.eff.Risks.BrewInstall, onOff(a.eff.Risks.SharedTmp, "ON"),
+		a.eff.Risks.GitPush, a.eff.Risks.BrewInstall, onOff(a.eff.Risks.SharedTmp, "ON"), onOff(a.eff.Risks.Docker, "ON - the agent can reach every file through it"),
 		list(a.eff.Hide), list(a.eff.Show), list(a.eff.Protect), list(a.eff.ReadOnly))
 	return nil
 }

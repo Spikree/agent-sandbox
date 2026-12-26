@@ -31,6 +31,9 @@ func (a *app) warnings() []string {
 	if r.BrewInstall != "off" {
 		out = append(out, "brew_install is on: Claude can install Homebrew programs on this Mac"+how[r.BrewInstall]+".")
 	}
+	if r.Docker {
+		out = append(out, "docker is on: Claude can use your Docker, and through it any file on this Mac.")
+	}
 	if r.SharedTmp {
 		out = append(out, "shared_tmp is on: Claude can read and change other programs' files in /tmp.")
 	}
@@ -52,7 +55,12 @@ func (a *app) notes() string {
 	} else {
 		n += "- Use $TMPDIR for temporary files. /tmp is blocked.\n"
 	}
-	missing := []string{"Docker", "sudo"}
+	missing := []string{"sudo"}
+	if r.Docker {
+		n += "- Docker works and is the user's own. Do not touch containers, images or volumes of\n  other projects. Private registries need a \"docker login\" here first.\n"
+	} else {
+		missing = append(missing, "Docker")
+	}
 	if r.GitPush != "off" {
 		n += "- \"git push\" and \"git pull\" use the user's login through contain, so remotes show\n  an address at contain.internal. The user may be asked first. If a push is\n  refused, do not retry it. Git LFS is not supported.\n"
 	} else {

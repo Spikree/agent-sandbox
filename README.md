@@ -57,8 +57,7 @@ Please read this part.
 
 ### Things that will not work inside the lock
 
-- Docker. It can change your whole Mac
-- `git push` with your login, `brew install` and `/tmp`, unless you switch them on
+- Docker, `git push` with your login, `brew install` and `/tmp`, unless you switch them on
   under [risky options](#risky-options)
 - Cloning a repository into the project, and git worktrees whose main repository
   is elsewhere
@@ -71,6 +70,7 @@ Xcode and the iOS simulator have not been tested.
 
 ```
 contain claude [...]      start Claude Code in this folder, locked
+contain init              only make contain.toml, to set the rules before the first start
 contain status            show what an agent can and cannot reach here
 contain check             test the lock without starting an agent
 contain allow <site>      approve a site for this folder
@@ -87,6 +87,38 @@ The first time, use `/login` inside Claude and open the address it shows in your
 browser. The login is kept in `~/.contain`, apart from your normal one.
 
 ## Settings
+
+There are two files. contain makes both at the first start, and they change nothing
+until you edit them:
+
+- **`contain.toml` in the project** says what this project needs, like a Dockerfile
+  does for Docker. Keep it in git to share it. To set the rules before an agent
+  starts for the first time, run `contain init` and edit the file.
+- **`~/.contain/config.toml`** holds your defaults for every project.
+
+### Project settings
+
+```toml
+# contain.toml
+allow_sites = ["registry.npmjs.org"]
+read_only = ["src/billing.ts", "src/payments"]
+hide = ["customers.csv"]
+local_ports = [5432]
+
+[risky]
+docker = true
+```
+
+It can hold everything the `[projects."..."]` block below can. The agent can read
+the file but not change it.
+
+A project you downloaded can bring its own `contain.toml`, so contain does not
+simply trust it. Stricter settings count at once. Settings that give the agent more
+than your own defaults are listed when you start it, and count only after you say
+yes. It asks again if the file asks for something new, and tells you if the file
+stops protecting something it did before.
+
+### Your defaults
 
 `~/.contain/config.toml` is made the first time you run contain. It is outside the lock, so an agent cannot change it. A
 setting contain does not recognise stops the start instead of being ignored.
@@ -110,6 +142,7 @@ home_tools = true
 home_network = true
 
 [risky]                       # all off by default
+# docker = true
 # git_push = "ask"
 # brew_install = "ask"
 # shared_tmp = true
@@ -145,6 +178,11 @@ one project.
   programs' files there. If one of them trusts such a file, the agent may be able
   to run commands outside the lock. Sockets there, such as those of tmux and
   databases, stay closed.
+
+- **`docker`**: `true` lets the agent use your Docker as you do. **A hostile agent
+  can then get around the lock**: a container can be given any folder on your Mac,
+  and its connections are neither asked about nor logged. The agent does not get
+  your saved registry logins.
 
 Pushes and installs are listed in `contain log`.
 

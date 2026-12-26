@@ -36,6 +36,7 @@ type Spec struct {
 	BusyPorts  []int    // ports other programs were using when the session started
 	TTY        string   // the agent's own terminal, if it has one
 	Marker     string   // identifies processes in this lock, see Members
+	Sockets    []string // the user's Docker, if they opened it to the agent
 	Shared     []string // folders shared with other programs: read and write
 	Writable   []string // single files that may be changed although Protect covers them
 }
@@ -98,7 +99,7 @@ func q(s string) string { return `"` + s + `"` } // inputs are validated in chec
 
 func check(s Spec) error {
 	paths := append([]string{s.Workdir, s.Home, s.Tmp}, s.Programs...)
-	paths = slices.Concat(paths, s.ReadOnly, s.Shared, s.Writable)
+	paths = slices.Concat(paths, s.ReadOnly, s.Shared, s.Writable, s.Sockets)
 	if s.TTY != "" {
 		paths = append(paths, s.TTY)
 	}
@@ -190,7 +191,7 @@ func Profile(s Spec) (string, error) {
 
 	w("\n;; Folders on the way to the above: may be looked up, not listed.")
 	seen, up := map[string]bool{}, []string{"/", "/tmp", "/var", "/etc"}
-	for _, p := range append(append(append([]string{}, programs...), systemFiles...), slices.Concat(writable, s.ReadOnly, s.Shared)...) {
+	for _, p := range append(append(append([]string{}, programs...), systemFiles...), slices.Concat(writable, s.ReadOnly, s.Shared, s.Sockets)...) {
 		for _, a := range ancestors(p) {
 			if !seen[a] {
 				seen[a] = true
@@ -238,8 +239,18 @@ func Profile(s Spec) (string, error) {
 		w("(allow network-inbound (local tcp \"localhost:%d\"))", p)
 	}
 	w(";; Private sockets between the agent's own processes.")
-	w("(allow network-bind network-inbound (local unix-socket %s))", list("subpath", writable))
-	w("(allow network-outbound (remote unix-socket %s))", list("subpath", writable))
+	for _, d := range writable { // one rule each: macOS only looks at the first path in a rule
+		w("(allow network-bind network-inbound (local unix-socket (subpath %s)))", q(d))
+		w("(allow network-outbound (remote unix-socket (subpath %s)))", q(d))
+	}
+	if len(s.Sockets) > 0 {
+		w("\n;; The user's own Docker. Whoever can use it can do anything on this Mac.")
+		for _, f := range s.Sockets {
+			w("(allow network-outbound (remote unix-socket (literal %s)))", q(f))
+		}
+		w(";; Docker's build tool needs this to check certificates.")
+		w("(allow mach-lookup (global-name \"com.apple.trustd.agent\"))")
+	}
 
 	w("\n;; System services: user names only. The clipboard, Keychain, screen, app")
 	w(";; launching, Apple Events, preferences and background jobs all stay blocked.")

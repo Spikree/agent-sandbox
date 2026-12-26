@@ -54,18 +54,23 @@ func (f Features) over(o On) On {
 // Risky options are off unless the user switches them on. Each one gives the
 // agent something that reaches beyond the project folder.
 type Risky struct {
+	Docker      *bool   `toml:"docker"`
 	GitPush     *string `toml:"git_push"`
 	BrewInstall *string `toml:"brew_install"`
 	SharedTmp   *bool   `toml:"shared_tmp"`
 }
 
-// Risks is the outcome: "off", "ask" or "allow".
+// Risks is the outcome. GitPush and BrewInstall are "off", "ask" or "allow".
 type Risks struct {
+	Docker               bool
 	GitPush, BrewInstall string
 	SharedTmp            bool
 }
 
 func (r Risky) over(o Risks) Risks {
+	if r.Docker != nil {
+		o.Docker = *r.Docker
+	}
 	if r.GitPush != nil {
 		o.GitPush = *r.GitPush
 	}
@@ -110,6 +115,7 @@ type Config struct {
 	Features     Features           `toml:"features"`
 	Risky        Risky              `toml:"risky"`
 	Projects     map[string]Project `toml:"projects"`
+	File         *Project           `toml:"-"` // the project's own file, already limited
 }
 
 func Defaults() Config {
@@ -126,7 +132,47 @@ func Defaults() Config {
 	}
 }
 
-const Template = `# contain settings. The agent cannot read or change this file.
+const riskyOptions = `# git_push: push and pull with your git login.
+#   The agent CAN  change, overwrite or delete branches and tags in the online
+#                  repositories of this project, publish your code there, and
+#                  start whatever runs there after a push, such as a deployment.
+#                  It can also read those repositories if they are private.
+#   It CANNOT      see your password or token, or use other repositories.
+#   contain asks once for each repository.
+#   "ask"          also asks before every push, and shows the branches
+#   "allow"        pushes without asking again
+# git_push = "ask"
+
+# brew_install: install programs with Homebrew.
+#   The agent CAN  add programs from Homebrew to your Mac. They and their install
+#                  steps run outside the lock, and stay after the session.
+#                  Homebrew may also update programs you already have.
+#   It CANNOT      install apps (casks), its own packages, or packages by address.
+#   "ask"          asks before every install, and shows the names
+#   "allow"        installs without asking
+# brew_install = "ask"
+
+# docker: use Docker on this Mac.
+#   The agent CAN  do everything you can do with Docker: build and run containers,
+#                  and use or delete all your images, containers and volumes.
+#                  Through a container it can also read, change and delete ANY of
+#                  your files, not only this project, and use the internet without
+#                  asking or being logged. A hostile agent is NOT held back by the
+#                  lock while this is on.
+# docker = true
+
+# shared_tmp: use the /tmp folder that all programs on this Mac share.
+#   The agent CAN  read, change and delete what your other programs keep in /tmp,
+#                  and leave files there. If another program trusts a file in
+#                  /tmp, the agent may be able to run commands outside the lock.
+#                  There is no question and no log.
+# shared_tmp = true
+`
+
+const Template = `# contain settings for ALL projects. The agent cannot read or change this file.
+# Each project has a contain.toml in its own folder, made at the first start. It
+# adds to this file and can be shared through git.
+#
 # Changes apply the next time you start an agent.
 
 # What to do when the agent wants a site that is not approved:
@@ -143,7 +189,7 @@ allow_sites = []
 #   "billing.ts"        any file or folder with this name
 #   "src/payments"      this folder and everything in it, from the project folder
 #   "*.sql"             every file ending in .sql
-# For one project only, use read_only at the end of this file.
+# For one project only, use read_only in that project's contain.toml.
 [files]
 read_only = []
 
@@ -164,40 +210,15 @@ home_network = true       # ask about devices on your own network; false blocks 
 # Each option lets the agent do something outside your project folder. Read what
 # it does first. To switch one on, remove the # in front of it.
 #
-# Better: switch it on for a single project, at the end of this file.
+# Better: switch it on for a single project, in that project's contain.toml.
 # ----------------------------------------------------------------------------
 [risky]
 
-# git_push: push and pull with your git login.
-#   The agent CAN  change, overwrite or delete branches and tags in the online
-#                  repositories of this project, publish your code there, and
-#                  start whatever runs there after a push, such as a deployment.
-#                  It can also read those repositories if they are private.
-#   It CANNOT      see your password or token, or use other repositories.
-#   contain asks once for each repository.
-#   "ask"          also asks before every push, and shows the branches
-#   "allow"        pushes without asking again
-# git_push = "ask"
-
-# brew_install: install programs with Homebrew.
-#   The agent CAN  add programs from Homebrew to your Mac. They and their install
-#                  steps run outside the lock, and stay after the session.
-#                  Homebrew may also update programs you already have.
-#   It CANNOT      install apps (casks), its own packages, or packages by address.
-#   "ask"          asks before every install, and shows the names
-#   "allow"        installs without asking
-# brew_install = "ask"
-
-# shared_tmp: use the /tmp folder that all programs on this Mac share.
-#   The agent CAN  read, change and delete what your other programs keep in /tmp,
-#                  and leave files there. If another program trusts a file in
-#                  /tmp, the agent may be able to run commands outside the lock.
-#                  There is no question and no log.
-# shared_tmp = true
-
+` + riskyOptions + `
 # ----------------------------------------------------------------------------
 
-# Settings for one project. Copy this block and change the path.
+# You can also set things for one project here, if you do not want a file in it.
+# These win over its contain.toml. Copy this block and change the path.
 # [projects."/Users/me/code/my-app"]
 # allow_sites = ["registry.npmjs.org"]
 # read_only_folders = ["/Users/me/code/shared-lib"]
@@ -328,10 +349,7 @@ func (c Config) For(workdir string, saved Saved, canon func(string) (string, err
 	e.On = c.Features.over(On{true, true, true, true, true, true, true})
 	e.Risks, e.Repos = c.Risky.over(Risks{GitPush: "off", BrewInstall: "off"}), saved.Repos
 	raw := slices.Concat(c.AllowSites, saved.Sites)
-	for dir, p := range c.Projects {
-		if d, err := canon(dir); err != nil || d != workdir {
-			continue
-		}
+	apply := func(p Project) {
 		e.On, e.Risks = p.Features.over(e.On), p.Risky.over(e.Risks)
 		if p.UnknownSites != "" {
 			e.UnknownSites = p.UnknownSites
@@ -343,6 +361,14 @@ func (c Config) For(workdir string, saved Saved, canon func(string) (string, err
 		e.ReadOnlyFolders = append(e.ReadOnlyFolders, p.ReadOnlyFolders...)
 		e.PassEnv = slices.Concat(e.PassEnv, p.PassEnv)
 		e.LocalPorts = append(e.LocalPorts, p.LocalPorts...)
+	}
+	if c.File != nil {
+		apply(*c.File)
+	}
+	for dir, p := range c.Projects { // the user's own settings have the last word
+		if d, err := canon(dir); err == nil && d == workdir {
+			apply(p)
+		}
 	}
 	for _, s := range raw {
 		if n, err := Site(s); err == nil && !slices.Contains(e.Sites, n) {
@@ -377,11 +403,13 @@ func Site(s string) (string, error) {
 // command. It is kept apart from config.toml so that contain never rewrites the
 // user's file.
 type Saved struct {
-	Sites  []string `json:"sites,omitempty"`
-	Show   []string `json:"show,omitempty"`   // hidden files the agent may read
-	Hidden []string `json:"hidden,omitempty"` // hidden files the user chose to keep hidden
-	Ports  []int    `json:"ports,omitempty"`
-	Repos  []string `json:"repos,omitempty"` // repositories to use with the user's git login
+	Sites   []string `json:"sites,omitempty"`
+	Show    []string `json:"show,omitempty"`   // hidden files the agent may read
+	Hidden  []string `json:"hidden,omitempty"` // hidden files the user chose to keep hidden
+	Ports   []int    `json:"ports,omitempty"`
+	Granted []string `json:"granted,omitempty"` // settings of the project's file the user agreed to
+	Guards  []string `json:"guards,omitempty"`  // what the project's file protected last time
+	Repos   []string `json:"repos,omitempty"`   // repositories to use with the user's git login
 }
 
 func LoadSaved(path string) (map[string]Saved, error) {
