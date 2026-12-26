@@ -57,13 +57,12 @@ Please read this part.
 
 ### Things that will not work inside the lock
 
-- Docker, and `brew install`. Both can change your Mac outside the project
-- `git push` needs your login, which the agent does not have. Push yourself, or
-  hand over a token with `pass_env = ["GH_TOKEN"]`
-- Programs that insist on `/tmp`. Claude is told to use `$TMPDIR` instead
+- Docker. It can change your whole Mac
+- `git push` with your login, `brew install` and `/tmp`, unless you switch them on
+  under [risky options](#risky-options)
 - Cloning a repository into the project, and git worktrees whose main repository
   is elsewhere
-- Your installed Chrome. Playwright's own browser works
+- Your installed Chrome. It needs a macOS service that can start other apps. Playwright's own browser works
 - Go programs built with Go 1.26 or older cannot download
 
 Xcode and the iOS simulator have not been tested.
@@ -89,7 +88,7 @@ browser. The login is kept in `~/.contain`, apart from your normal one.
 
 ## Settings
 
-`~/.contain/config.toml` is outside the lock, so an agent cannot change it. A
+`~/.contain/config.toml` is made the first time you run contain. It is outside the lock, so an agent cannot change it. A
 setting contain does not recognise stops the start instead of being ignored.
 
 ```toml
@@ -99,6 +98,7 @@ unknown_sites = "ask"         # "ask", "block" or "allow" (every site)
 hide = [".env", ".env.*", "*.pem"]
 show = [".env.example"]
 protect = ["**/.git/hooks", "**/.git/config", ".vscode"]
+read_only = []                # your own files the agent may read but not change
 
 [features]                    # all on by default
 git_setup = true
@@ -109,15 +109,56 @@ local_servers = true
 home_tools = true
 home_network = true
 
+[risky]                       # all off by default
+# git_push = "ask"
+# brew_install = "ask"
+# shared_tmp = true
+
 [projects."/Users/me/code/my-app"]
+risky.git_push = "ask"        # any risky option, for this project only
 features.git_setup = false    # any feature, for this project only
 allow_sites = ["registry.npmjs.org"]
 read_only_folders = ["/Users/me/code/shared-lib"]
 show = [".env.test"]
+read_only = ["src/billing.ts", "src/payments"]   # added to the list above
 unprotect = [".vscode"]
 pass_env = ["NODE_ENV"]
 local_ports = [5432]
 ```
+
+### Risky options
+
+These reach outside the project folder, so they are off until you switch them on.
+contain reminds you at every start while one is on. Prefer switching them on for
+one project.
+
+- **`git_push`**: push and pull with your saved https git login, also for remotes
+  that use ssh. contain adds the login outside the lock, so the agent never sees
+  it, and asks once for each repository. `"ask"` also asks before every push and
+  shows the branches. `"allow"` does not. The agent can then overwrite or delete
+  branches, publish your code in that repository, and start what runs there after
+  a push. Git LFS and signed pushes do not work.
+- **`brew_install`**: contain runs `brew install` for plain package names, with
+  `"ask"` or `"allow"`. Apps (casks), options and addresses are refused. The
+  programs run outside the lock and stay on your Mac.
+- **`shared_tmp`**: opens `/tmp`. The agent can then read, change and delete other
+  programs' files there. If one of them trusts such a file, the agent may be able
+  to run commands outside the lock. Sockets there, such as those of tmux and
+  databases, stay closed.
+
+Pushes and installs are listed in `contain log`.
+
+### Read-only files
+
+`read_only` is for code the agent must not touch. A plain name counts anywhere in
+the project, a path counts from the project folder, and a folder covers all it
+holds. The agent can still read these files.
+
+It protects the files on disk, not your git history: the agent can still commit a
+different version of a file, which you would get by checking out or merging that
+commit. Look at `git diff` before you merge or push. It also cannot stop the agent
+from writing a new file and making other code use that instead. Git commands inside
+the lock that need to change such a file, like switching branches, will fail.
 
 ### Features
 

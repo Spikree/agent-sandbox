@@ -23,6 +23,8 @@ type Files struct {
 	Hide    []string `toml:"hide"`
 	Show    []string `toml:"show"`
 	Protect []string `toml:"protect"`
+	// ReadOnly is the user's own list. Unlike Protect it has no defaults to lose.
+	ReadOnly []string `toml:"read_only"`
 }
 
 // Features are conveniences that are on unless switched off. Each is built so
@@ -49,13 +51,51 @@ func (f Features) over(o On) On {
 	return o
 }
 
+// Risky options are off unless the user switches them on. Each one gives the
+// agent something that reaches beyond the project folder.
+type Risky struct {
+	GitPush     *string `toml:"git_push"`
+	BrewInstall *string `toml:"brew_install"`
+	SharedTmp   *bool   `toml:"shared_tmp"`
+}
+
+// Risks is the outcome: "off", "ask" or "allow".
+type Risks struct {
+	GitPush, BrewInstall string
+	SharedTmp            bool
+}
+
+func (r Risky) over(o Risks) Risks {
+	if r.GitPush != nil {
+		o.GitPush = *r.GitPush
+	}
+	if r.BrewInstall != nil {
+		o.BrewInstall = *r.BrewInstall
+	}
+	if r.SharedTmp != nil {
+		o.SharedTmp = *r.SharedTmp
+	}
+	return o
+}
+
+func (r Risky) check() error {
+	for name, v := range map[string]*string{"git_push": r.GitPush, "brew_install": r.BrewInstall} {
+		if v != nil && *v != "off" && *v != "ask" && *v != "allow" {
+			return fmt.Errorf("%s must be \"off\", \"ask\" or \"allow\", not %q", name, *v)
+		}
+	}
+	return nil
+}
+
 type Project struct {
+	Risky           Risky    `toml:"risky"`
 	Features        Features `toml:"features"`
 	UnknownSites    string   `toml:"unknown_sites"`
 	AllowSites      []string `toml:"allow_sites"`
 	ReadOnlyFolders []string `toml:"read_only_folders"`
 	Show            []string `toml:"show"`
 	Hide            []string `toml:"hide"`
+	ReadOnly        []string `toml:"read_only"`
 	Unprotect       []string `toml:"unprotect"`
 	PassEnv         []string `toml:"pass_env"`
 	LocalPorts      []int    `toml:"local_ports"`
@@ -68,6 +108,7 @@ type Config struct {
 	PassEnv      []string           `toml:"pass_env"`
 	Files        Files              `toml:"files"`
 	Features     Features           `toml:"features"`
+	Risky        Risky              `toml:"risky"`
 	Projects     map[string]Project `toml:"projects"`
 }
 
@@ -98,6 +139,14 @@ unknown_sites = "ask"
 # Sites every project may use.
 allow_sites = []
 
+# Files the agent may read but never change, in every project.
+#   "billing.ts"        any file or folder with this name
+#   "src/payments"      this folder and everything in it, from the project folder
+#   "*.sql"             every file ending in .sql
+# For one project only, use read_only at the end of this file.
+[files]
+read_only = []
+
 # Conveniences. All are on; set one to false to switch it off.
 [features]
 git_setup = true          # git init, git push -u, new branches and remotes
@@ -108,23 +157,81 @@ local_servers = true      # dev servers and tests on this Mac (not ports your ot
 home_tools = true         # nvm, pyenv, cargo and similar tools in your home folder, read-only
 home_network = true       # ask about devices on your own network; false blocks them
 
+# ----------------------------------------------------------------------------
+# WARNING: RISKY OPTIONS
+#
+# Everything below is OFF. The lock is at its strongest while it stays off.
+# Each option lets the agent do something outside your project folder. Read what
+# it does first. To switch one on, remove the # in front of it.
+#
+# Better: switch it on for a single project, at the end of this file.
+# ----------------------------------------------------------------------------
+[risky]
+
+# git_push: push and pull with your git login.
+#   The agent CAN  change, overwrite or delete branches and tags in the online
+#                  repositories of this project, publish your code there, and
+#                  start whatever runs there after a push, such as a deployment.
+#                  It can also read those repositories if they are private.
+#   It CANNOT      see your password or token, or use other repositories.
+#   contain asks once for each repository.
+#   "ask"          also asks before every push, and shows the branches
+#   "allow"        pushes without asking again
+# git_push = "ask"
+
+# brew_install: install programs with Homebrew.
+#   The agent CAN  add programs from Homebrew to your Mac. They and their install
+#                  steps run outside the lock, and stay after the session.
+#                  Homebrew may also update programs you already have.
+#   It CANNOT      install apps (casks), its own packages, or packages by address.
+#   "ask"          asks before every install, and shows the names
+#   "allow"        installs without asking
+# brew_install = "ask"
+
+# shared_tmp: use the /tmp folder that all programs on this Mac share.
+#   The agent CAN  read, change and delete what your other programs keep in /tmp,
+#                  and leave files there. If another program trusts a file in
+#                  /tmp, the agent may be able to run commands outside the lock.
+#                  There is no question and no log.
+# shared_tmp = true
+
+# ----------------------------------------------------------------------------
+
 # Settings for one project. Copy this block and change the path.
 # [projects."/Users/me/code/my-app"]
 # allow_sites = ["registry.npmjs.org"]
 # read_only_folders = ["/Users/me/code/shared-lib"]
+# read_only = ["src/billing.ts", "src/payments"]   # the agent may read these, not change them
 # show = [".env.test"]          # let the agent read a file that is hidden by default
 # unprotect = [".vscode"]       # let the agent change a file that is protected by default
 # pass_env = ["NODE_ENV"]       # environment variables to hand over; the rest are withheld
 # local_ports = [5432]          # let the agent use another program on this Mac, such as a database
 # features.git_setup = false    # any of the features above, for this project only
+# risky.git_push = "ask"        # any of the risky options above, for this project only
 `
+
+// Create writes the settings file if there is none yet.
+func Create(path string) (created bool, err error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	_, err = f.WriteString(Template)
+	return true, errors.Join(err, f.Close())
+}
 
 // Effective is the outcome for one project.
 type Effective struct {
 	On                       On
+	Risks                    Risks
+	Repos                    []string // online repositories the agent may use with the user's login
 	UnknownSites             string
 	Sites                    []string
 	Hide, Show, Protect      []string
+	ReadOnly                 []string // files the user does not want changed
 	ReadOnlyFolders, PassEnv []string
 	LocalPorts               []int
 }
@@ -161,7 +268,10 @@ func (c Config) check(path string) error {
 	if !validUnknown(c.UnknownSites) {
 		return bad("unknown_sites must be \"ask\", \"block\" or \"allow\", not %q", c.UnknownSites)
 	}
-	pats := slices.Concat(c.Files.Hide, c.Files.Show, c.Files.Protect)
+	if err := c.Risky.check(); err != nil {
+		return bad("%v", err)
+	}
+	pats := slices.Concat(c.Files.Hide, c.Files.Show, c.Files.Protect, c.Files.ReadOnly)
 	sites, envs := slices.Clone(c.AllowSites), slices.Clone(c.PassEnv)
 	for dir, p := range c.Projects {
 		if !filepath.IsAbs(dir) {
@@ -169,6 +279,9 @@ func (c Config) check(path string) error {
 		}
 		if p.UnknownSites != "" && !validUnknown(p.UnknownSites) {
 			return bad("project %q: unknown_sites must be \"ask\", \"block\" or \"allow\"", dir)
+		}
+		if err := p.Risky.check(); err != nil {
+			return bad("project %q: %v", dir, err)
 		}
 		for _, u := range p.Unprotect {
 			if !slices.Contains(c.Files.Protect, u) {
@@ -185,7 +298,7 @@ func (c Config) check(path string) error {
 				return bad("read_only_folders %q must be a full path starting with /", f)
 			}
 		}
-		pats = append(pats, slices.Concat(p.Hide, p.Show)...)
+		pats = append(pats, slices.Concat(p.Hide, p.Show, p.ReadOnly)...)
 		sites, envs = append(sites, p.AllowSites...), append(envs, p.PassEnv...)
 	}
 	for _, p := range pats {
@@ -211,19 +324,21 @@ func validUnknown(s string) bool { return s == "ask" || s == "block" || s == "al
 // For merges the general settings, the project's settings and saved approvals.
 // Project keys are compared by canonical path through canon.
 func (c Config) For(workdir string, saved Saved, canon func(string) (string, error)) Effective {
-	e := Effective{UnknownSites: c.UnknownSites, Hide: c.Files.Hide, Show: slices.Concat(c.Files.Show, saved.Show), LocalPorts: slices.Clone(saved.Ports), Protect: c.Files.Protect, PassEnv: c.PassEnv}
+	e := Effective{UnknownSites: c.UnknownSites, Hide: c.Files.Hide, Show: slices.Concat(c.Files.Show, saved.Show), LocalPorts: slices.Clone(saved.Ports), Protect: c.Files.Protect, ReadOnly: c.Files.ReadOnly, PassEnv: c.PassEnv}
 	e.On = c.Features.over(On{true, true, true, true, true, true, true})
+	e.Risks, e.Repos = c.Risky.over(Risks{GitPush: "off", BrewInstall: "off"}), saved.Repos
 	raw := slices.Concat(c.AllowSites, saved.Sites)
 	for dir, p := range c.Projects {
 		if d, err := canon(dir); err != nil || d != workdir {
 			continue
 		}
-		e.On = p.Features.over(e.On)
+		e.On, e.Risks = p.Features.over(e.On), p.Risky.over(e.Risks)
 		if p.UnknownSites != "" {
 			e.UnknownSites = p.UnknownSites
 		}
 		raw = append(raw, p.AllowSites...)
 		e.Hide, e.Show = slices.Concat(e.Hide, p.Hide), slices.Concat(e.Show, p.Show)
+		e.ReadOnly = slices.Concat(e.ReadOnly, p.ReadOnly)
 		e.Protect = slices.DeleteFunc(slices.Clone(e.Protect), func(s string) bool { return slices.Contains(p.Unprotect, s) })
 		e.ReadOnlyFolders = append(e.ReadOnlyFolders, p.ReadOnlyFolders...)
 		e.PassEnv = slices.Concat(e.PassEnv, p.PassEnv)
@@ -266,6 +381,7 @@ type Saved struct {
 	Show   []string `json:"show,omitempty"`   // hidden files the agent may read
 	Hidden []string `json:"hidden,omitempty"` // hidden files the user chose to keep hidden
 	Ports  []int    `json:"ports,omitempty"`
+	Repos  []string `json:"repos,omitempty"` // repositories to use with the user's git login
 }
 
 func LoadSaved(path string) (map[string]Saved, error) {

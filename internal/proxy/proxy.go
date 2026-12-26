@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -184,21 +185,16 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 		refuse("(unreadable address)", "not a valid address")
 		return
 	}
-	ok, why := p.Policy.Decide(r.Context(), site)
-	if !ok {
-		refuse(site, why)
-		return
-	}
-	up, err := p.dial(r.Context(), site)
+	up, err := p.Connect(r.Context(), site)
 	if err != nil {
-		refuse(site, err.Error())
+		if errors.Is(err, errLog) {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		http.Error(w, fmt.Sprintf("contain blocked %s: %v. The user can run: contain allow %s", site, err, site), http.StatusForbidden)
 		return
 	}
 	defer up.Close()
-	if p.record(site, true, why) != nil { // no log, no connection
-		http.Error(w, "contain cannot write its log", http.StatusServiceUnavailable)
-		return
-	}
 	down, buf, err := http.NewResponseController(w).Hijack()
 	if err != nil {
 		return
@@ -209,6 +205,30 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	pipe(down, buf.Reader, up)
 }
+
+var errLog = errors.New("contain cannot write its log")
+
+// Connect opens a connection for the agent if the site is approved, and logs it.
+func (p *Proxy) Connect(ctx context.Context, site string) (net.Conn, error) {
+	ok, why := p.Policy.Decide(ctx, site)
+	if !ok {
+		p.record(site, false, why)
+		return nil, errors.New(why)
+	}
+	c, err := p.dial(ctx, site)
+	if err != nil {
+		p.record(site, false, err.Error())
+		return nil, err
+	}
+	if err := p.record(site, true, why); err != nil { // no log, no connection
+		c.Close()
+		return nil, errLog
+	}
+	return c, nil
+}
+
+// Note logs something contain does for the agent outside the lock.
+func (p *Proxy) Note(what string, ok bool, why string) error { return p.record(what, ok, why) }
 
 func pipe(down net.Conn, early *bufio.Reader, up net.Conn) {
 	done := make(chan struct{}, 2)

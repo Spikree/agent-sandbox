@@ -33,7 +33,7 @@ func GitIdentity() (name, email string) {
 	return get("user.name"), get("user.email")
 }
 
-func WriteGitIdentity(home, name, email string) error {
+func WriteGitIdentity(home, name, email, more string) error {
 	h, err := os.OpenRoot(home)
 	if err != nil {
 		return err
@@ -58,7 +58,7 @@ func WriteGitIdentity(home, name, email string) error {
 	if email != "" {
 		text += "\temail = " + quote(email) + "\n"
 	}
-	return writeAtomic(h, GitIdentityFile, []byte(text), time.Time{})
+	return writeAtomic(h, GitIdentityFile, []byte(text+more), time.Time{})
 }
 
 // Paths inside the agent's home.
@@ -70,6 +70,9 @@ const (
 
 //go:embed gitshim.sh
 var gitShim []byte
+
+//go:embed brew.sh
+var brew []byte
 
 //go:embed tools.sh
 var tools []byte
@@ -87,6 +90,9 @@ func WriteTools(h *os.Root) error {
 		if err := writeProgram(h, BinDir+"/"+n, tools); err != nil {
 			return err
 		}
+	}
+	if err := writeProgram(h, BinDir+"/brew", brew); err != nil {
+		return err
 	}
 	// Login shells reorder PATH; put it back.
 	for _, f := range []string{".zprofile", ".bash_profile"} {
@@ -134,7 +140,7 @@ const notesMark = "<!-- written by contain; delete this line to keep your own ve
 
 // WriteNotes tells Claude what is different here, so it does not waste time
 // finding out. It is advice only; the lock does not depend on it.
-func WriteNotes(h *os.Root) error {
+func WriteNotes(h *os.Root, more string) error {
 	const name = ".claude/CLAUDE.md"
 	if b, _, err := readRegular(h, name); err == nil && !strings.HasPrefix(string(b), notesMark) {
 		return nil
@@ -146,7 +152,6 @@ func WriteNotes(h *os.Root) error {
 
 Only the project folder, your home folder and $TMPDIR can be written.
 
-- Use $TMPDIR for temporary files. /tmp is blocked.
 - Dev servers and tests on localhost work normally. Ports used by the user's
   other programs, and database ports, are blocked. If you need one, ask the user
   to run "contain port <number>" and restart.
@@ -155,7 +160,7 @@ Only the project folder, your home folder and $TMPDIR can be written.
 - New sites ask the user for approval. If one is refused, do not retry it.
 - Some secret files such as .env may be hidden. If you need one, ask the user to
   run "contain show <file>" and restart.
-- "brew install", Docker, sudo and pushing with the user's git login are not
-  available. Ask the user to do those.
-`), time.Time{})
+- The user may have made some files read-only. If changing one is refused, do not
+  work around it. Tell the user what you wanted to change.
+`+more), time.Time{})
 }

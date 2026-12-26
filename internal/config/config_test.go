@@ -89,3 +89,36 @@ func TestOldApprovalsAreKept(t *testing.T) {
 		t.Fatal(a, err)
 	}
 }
+
+func TestRiskyOptions(t *testing.T) {
+	same := func(s string) (string, error) { return s, nil }
+	c, err := load(t, "[risky]\ngit_push = \"allow\"\n[projects.\"/a\"]\nrisky.git_push = \"off\"\nrisky.shared_tmp = true\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := c.For("/a", Saved{}, same).Risks; r != (Risks{"off", "off", true}) {
+		t.Error(r)
+	}
+	if r := c.For("/b", Saved{}, same).Risks; r != (Risks{"allow", "off", false}) {
+		t.Error(r)
+	}
+	// The template with every risky line switched on must be valid too.
+	on := Template
+	for _, l := range []string{`git_push = "ask"`, `brew_install = "ask"`, `shared_tmp = true`} {
+		if !strings.Contains(on, "\n# "+l) {
+			t.Error("missing", l)
+		}
+		on = strings.Replace(on, "\n# "+l, "\n"+l, 1)
+	}
+	if c, err = load(t, on); err != nil || c.For("/b", Saved{}, same).Risks != (Risks{"ask", "ask", true}) {
+		t.Error(err)
+	}
+	if c, _ = load(t, Template); c.For("/b", Saved{}, same).Risks != (Risks{"off", "off", false}) {
+		t.Error("the template switches something on")
+	}
+	for _, bad := range []string{"[risky]\ngit_push = \"yes\"", "[risky]\ndocker = \"full\"", "[projects.\"/a\"]\nrisky.brew_install = \"on\""} {
+		if _, err := load(t, bad); err == nil {
+			t.Error("accepted", bad)
+		}
+	}
+}

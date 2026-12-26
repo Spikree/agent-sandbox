@@ -110,7 +110,7 @@ func jsonObject(b []byte) (map[string]json.RawMessage, error) {
 }
 
 // LoginIn copies the shared login into a project's home if it is newer.
-func LoginIn(shared, home string) error {
+func LoginIn(shared, home, notes string) error {
 	return withRoots(shared, home, func(s, h *os.Root) error {
 		if err := h.Mkdir(".claude", 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 			return err
@@ -122,7 +122,7 @@ func LoginIn(shared, home string) error {
 				}
 			}
 		}
-		if err := WriteNotes(h); err != nil {
+		if err := WriteNotes(h, notes); err != nil {
 			return err
 		}
 		b, _, err := readRegular(s, "profile.json")

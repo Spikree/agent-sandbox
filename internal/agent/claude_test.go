@@ -26,7 +26,7 @@ func TestLoginMovesButNothingElseDoes(t *testing.T) {
 	if err := LoginOut(shared, a); err != nil {
 		t.Fatal(err)
 	}
-	if err := LoginIn(shared, b); err != nil {
+	if err := LoginIn(shared, b, ""); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(b + "/.claude/.credentials.json")
@@ -62,7 +62,7 @@ func TestPlantedLinks(t *testing.T) {
 		}
 		put(t, shared+"/credentials.json", cred)
 		os.Chtimes(shared+"/credentials.json", time.Now().Add(time.Hour), time.Now().Add(time.Hour))
-		LoginIn(shared, home)
+		LoginIn(shared, home, "")
 		if b, _ := os.ReadFile(outside + "/.credentials.json"); !strings.Contains(string(b), "PRIVATE") {
 			t.Errorf("%s link: private file was overwritten", name)
 		}

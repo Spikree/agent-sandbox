@@ -153,6 +153,11 @@ func newApp() (*app, error) {
 			return nil, err
 		}
 	}
+	if made, err := config.Create(a.path("config.toml")); err != nil {
+		return nil, err
+	} else if made {
+		say("created your settings file: %s", a.path("config.toml"))
+	}
 	if a.cfg, err = config.Load(a.path("config.toml")); err != nil {
 		return nil, err
 	}
@@ -176,8 +181,8 @@ func newApp() (*app, error) {
 func (a *app) spec(programs string, proxyPort int, tty string) (lock.Spec, error) {
 	s := lock.Spec{
 		Workdir: a.work, Home: a.path("projects", a.id, "home"), Tmp: a.path("projects", a.id, "tmp"),
-		Programs: append([]string{programs}, a.tools...), ReadOnly: a.eff.ReadOnlyFolders,
-		Hide: a.eff.Hide, Show: a.eff.Show, Protect: a.eff.Protect,
+		Programs: append([]string{programs}, a.tools...), ReadOnly: a.eff.ReadOnlyFolders, Shared: a.shared(),
+		Hide: a.eff.Hide, Show: a.eff.Show, Protect: slices.Concat(a.eff.Protect, a.eff.ReadOnly),
 		ProxyPort: proxyPort, LocalPorts: a.eff.LocalPorts, TTY: tty, Servers: a.eff.On.LocalServers,
 	}
 	if s.Servers {
@@ -274,7 +279,12 @@ func (a *app) claude(args []string) (int, error) {
 	}
 	defer ses.close()
 	s.Marker, s.Writable = ses.marker, ses.writable
-	px.Helper = &helper{ctx: ctx, marker: ses.marker}
+	h := &helper{ctx: ctx, marker: ses.marker, brewMode: a.eff.Risks.BrewInstall, note: px.Note}
+	gw, gitConfig := a.gateway(ctx, px)
+	if gw != nil {
+		h.git = gw
+	}
+	px.Helper = h
 	profile, err := lock.Profile(s)
 	if err != nil {
 		return 1, err
@@ -283,7 +293,7 @@ func (a *app) claude(args []string) (int, error) {
 		return 1, fmt.Errorf("THE LOCK IS NOT WORKING, so Claude was not started: %w", err)
 	}
 	shared := a.path("login", "claude")
-	if err := agent.LoginIn(shared, s.Home); err != nil {
+	if err := agent.LoginIn(shared, s.Home, a.notes()); err != nil {
 		return 1, fmt.Errorf("could not prepare the login: %w", err)
 	}
 
@@ -291,11 +301,17 @@ func (a *app) claude(args []string) (int, error) {
 	if a.eff.On.GitIdentity {
 		name, email = agent.GitIdentity()
 	}
-	if err := agent.WriteGitIdentity(s.Home, name, email); err != nil {
+	if err := agent.WriteGitIdentity(s.Home, name, email, gitConfig); err != nil {
 		return 1, fmt.Errorf("could not prepare git: %w", err)
 	}
 
 	say("locked to %s", a.work)
+	for _, r := range a.warnings() {
+		say("RISKY: %s", r)
+	}
+	for _, p := range a.unmatched() {
+		say("WARNING: read_only %q matches no file here, so it protects nothing yet. Check the spelling.", p)
+	}
 	if a.eff.UnknownSites == "allow" {
 		say("WARNING: every site is allowed. Claude could send this project anywhere.")
 	}
@@ -335,6 +351,39 @@ func (a *app) afterwards(px *proxy.Proxy, start time.Time, guarded []string) {
 	if !complete {
 		say("this project is too large to check every folder for planted git hooks and editor tasks.")
 	}
+}
+
+// unmatched returns this project's read_only entries that fit no file, which
+// is most likely a typing mistake.
+func (a *app) unmatched() []string {
+	var out []string
+	for dir, p := range a.cfg.Projects {
+		if d, err := folder.Canonical(dir); err != nil || d != a.work {
+			continue
+		}
+		for _, pat := range p.ReadOnly {
+			m, err := lock.Matcher(a.work, []string{pat})
+			if err != nil {
+				continue // already refused when the settings were read
+			}
+			found, seen := false, 0
+			filepath.WalkDir(a.work, func(f string, _ os.DirEntry, err error) error {
+				if seen++; seen > 100000 {
+					found = true // too large to be sure, so say nothing
+				} else if err == nil && f != a.work {
+					found = m(f)
+				}
+				if found {
+					return filepath.SkipAll
+				}
+				return nil
+			})
+			if !found {
+				out = append(out, pat)
+			}
+		}
+	}
+	return out
 }
 
 func (a *app) check() error {
@@ -444,10 +493,16 @@ Conveniences (change them with "contain config")
   home_tools          %s
   home_network        %s
 
+Risky options, off unless you switch them on
+  git_push            %s
+  brew_install        %s
+  shared_tmp          %s
+
 In this folder it cannot
   read                %s
     except            %s
   change              %s
+  change (your list)  %s
 
 It cannot reach your other files, Keychain, clipboard, screen or other apps.
 Anything it can read, it can send to the sites above, and the agent's maker
@@ -457,7 +512,8 @@ sees your messages and whatever the agent reads.
 		list(strings.Fields(strings.Trim(fmt.Sprint(a.eff.LocalPorts), "[]"))), list(a.eff.PassEnv),
 		onOff(a.eff.On.GitSetup, "on"), onOff(a.eff.On.GitIdentity, "on"), onOff(a.eff.On.RememberChoices, "on"),
 		onOff(a.eff.On.GoDownloads, "on"), onOff(a.eff.On.HomeTools, "on"), onOff(a.eff.On.HomeNetwork, "ask first"),
-		list(a.eff.Hide), list(a.eff.Show), list(a.eff.Protect))
+		a.eff.Risks.GitPush, a.eff.Risks.BrewInstall, onOff(a.eff.Risks.SharedTmp, "ON"),
+		list(a.eff.Hide), list(a.eff.Show), list(a.eff.Protect), list(a.eff.ReadOnly))
 	return nil
 }
 
@@ -493,12 +549,7 @@ func openConfig() error {
 		return err
 	}
 	p := filepath.Join(data, "config.toml")
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err == nil {
-		_, err = f.WriteString(config.Template)
-		f.Close()
-	}
-	if err != nil && !errors.Is(err, os.ErrExist) {
+	if _, err := config.Create(p); err != nil {
 		return err
 	}
 	fmt.Println(p)

@@ -16,6 +16,7 @@ import (
 
 	"contain/internal/ask"
 	"contain/internal/lock"
+	"contain/internal/push"
 )
 
 // helper answers the small tools in the agent's home. It treats every request
@@ -25,11 +26,26 @@ type helper struct {
 	marker  string
 	mu      sync.Mutex // one question at a time
 	refused int
+
+	git         http.Handler // nil if git_push is off
+	brewMode    string
+	brewRefused int
+	note        func(what string, ok bool, why string) error
 }
 
 func (h *helper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	fail := func(code int, s string) { http.Error(w, s, code) }
+	if strings.HasPrefix(r.URL.Path, push.Prefix) {
+		if h.git == nil {
+			fail(403, "git_push is switched off")
+			return
+		}
+		h.git.ServeHTTP(w, r)
+		return
+	}
 	switch r.URL.Path {
+	case "/brew":
+		h.brew(w, r)
 	case "/ps":
 		pids, err := lock.Members(h.marker)
 		if err != nil {

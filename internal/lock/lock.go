@@ -36,6 +36,7 @@ type Spec struct {
 	BusyPorts  []int    // ports other programs were using when the session started
 	TTY        string   // the agent's own terminal, if it has one
 	Marker     string   // identifies processes in this lock, see Members
+	Shared     []string // folders shared with other programs: read and write
 	Writable   []string // single files that may be changed although Protect covers them
 }
 
@@ -97,7 +98,7 @@ func q(s string) string { return `"` + s + `"` } // inputs are validated in chec
 
 func check(s Spec) error {
 	paths := append([]string{s.Workdir, s.Home, s.Tmp}, s.Programs...)
-	paths = append(append(paths, s.ReadOnly...), s.Writable...)
+	paths = slices.Concat(paths, s.ReadOnly, s.Shared, s.Writable)
 	if s.TTY != "" {
 		paths = append(paths, s.TTY)
 	}
@@ -173,6 +174,14 @@ func Profile(s Spec) (string, error) {
 
 	w("\n;; The project, and the agent's private home and temp folders.")
 	w("(allow file-read* file-write* process-exec* file-map-executable\n  %s)", list("subpath", writable))
+	if len(s.Shared) > 0 {
+		w("\n;; Folders shared with other programs. Sockets in them stay closed (see the")
+		w(";; network rules): tmux, databases and login helpers listen on those.")
+		w("(allow file-read* file-write* process-exec* file-map-executable\n  %s)", list("subpath", s.Shared))
+		for _, d := range s.Shared {
+			w("(deny file-write* (regex #\"^%s/(tmux-|com\\.apple\\.|ssh-|\\.X)\"))", regexp.QuoteMeta(d))
+		}
+	}
 	if len(s.ReadOnly) > 0 {
 		w("\n;; Extra folders shared by the user, read only.")
 		w("(allow file-read* process-exec* file-map-executable\n  %s)", list("subpath", s.ReadOnly))
@@ -181,7 +190,7 @@ func Profile(s Spec) (string, error) {
 
 	w("\n;; Folders on the way to the above: may be looked up, not listed.")
 	seen, up := map[string]bool{}, []string{"/", "/tmp", "/var", "/etc"}
-	for _, p := range append(append(append([]string{}, programs...), systemFiles...), append(writable, s.ReadOnly...)...) {
+	for _, p := range append(append(append([]string{}, programs...), systemFiles...), slices.Concat(writable, s.ReadOnly, s.Shared)...) {
 		for _, a := range ancestors(p) {
 			if !seen[a] {
 				seen[a] = true
@@ -252,7 +261,7 @@ func Profile(s Spec) (string, error) {
 				return err
 			}
 			w("(%s file-read-data file-read-xattr file-write* process-exec* (require-all (require-any %s) (regex #\"%s\")))",
-				verb, list("subpath", writable), p.self(s.Workdir))
+				verb, list("subpath", slices.Concat(writable, s.Shared)), p.self(s.Workdir))
 			if verb == "deny" {
 				for _, up := range p.parents(s.Workdir) {
 					w("(deny file-write-unlink (regex #\"%s\"))", up)
@@ -299,7 +308,7 @@ func Profile(s Spec) (string, error) {
 	}
 
 	w("\n;; The shared folders themselves cannot be swapped for links to elsewhere.")
-	w("(deny file-write-create file-write-unlink\n  %s)", list("literal", writable))
+	w("(deny file-write-create file-write-unlink\n  %s)", list("literal", slices.Concat(writable, s.Shared)))
 	return b.String(), nil
 }
 
