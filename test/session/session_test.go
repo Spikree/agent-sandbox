@@ -8,11 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/creack/pty"
 
-	"contain/internal/agent"
 	"contain/internal/lock"
 )
 
@@ -83,27 +81,5 @@ func TestBrokenLockIsNoticed(t *testing.T) {
 		if err := lock.Preflight(good+hole, s, root+"/c"); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: got %v", hole, err)
 		}
-	}
-}
-
-func TestPlantedFolderIsReported(t *testing.T) {
-	w := t.TempDir()
-	os.MkdirAll(w+"/old/.git/hooks", 0o755)
-	os.WriteFile(w+"/old/.git/hooks/pre-push", nil, 0o755)
-	time.Sleep(20 * time.Millisecond)
-	start := time.Now()
-	time.Sleep(20 * time.Millisecond)
-	tmp := t.TempDir()
-	os.MkdirAll(tmp+"/x/.git/hooks", 0o755)
-	os.WriteFile(tmp+"/x/.git/hooks/pre-commit", nil, 0o755)
-	os.Chtimes(tmp+"/x/.git/hooks/pre-commit", time.Unix(1, 0), time.Unix(1, 0)) // disguise its age
-	os.Rename(tmp+"/x", w+"/sub")
-	m, err := lock.Matcher(w, []string{"**/.git/hooks"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, complete := agent.Changed(w, m, start)
-	if len(got) != 1 || !strings.HasSuffix(got[0], "sub/.git/hooks/pre-commit") || !complete {
-		t.Fatal(got, complete)
 	}
 }

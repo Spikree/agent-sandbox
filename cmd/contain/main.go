@@ -334,7 +334,11 @@ func (a *app) claude(args []string) (int, error) {
 	}
 	c := lock.Command(profile, a.env(s, agent.ClaudeEnv(s.Tmp)), append([]string{bin}, args...))
 	c.Dir = a.work
-	start := time.Now()
+	protected, err := lock.Matcher(a.work, a.eff.Protect)
+	if err != nil {
+		return 1, err
+	}
+	before := agent.Look(a.work, protected, lookFor)
 	if err := ses.start(); err != nil {
 		return 1, err
 	}
@@ -345,28 +349,39 @@ func (a *app) claude(args []string) (int, error) {
 		say("the login was not saved: %v", e)
 	}
 	// Changes to these were either made or already checked by contain.
-	a.afterwards(px, start, append(ses.writable, filepath.Join(a.work, ".git", "config")))
+	a.afterwards(px, before, protected, append(ses.writable, filepath.Join(a.work, ".git", "config")))
 	return code, err
 }
 
-func (a *app) afterwards(px *proxy.Proxy, start time.Time, guarded []string) {
+// lookFor limits the search for planted files, once before and once after a session.
+const lookFor = 5 * time.Second
+
+func (a *app) afterwards(px *proxy.Proxy, before agent.Snapshot, protected func(string) bool, guarded []string) {
 	if n := px.Blocked.Load(); n > 0 {
 		say("%d connection attempts were blocked. See them with: contain log", n)
 	}
-	protected, err := lock.Matcher(a.work, a.eff.Protect)
-	if err != nil {
+	now := agent.Look(a.work, protected, lookFor)
+	repos, files, closed := now.Since(before)
+	files = slices.DeleteFunc(files, func(f string) bool { return slices.Contains(guarded, f) }) // already dealt with
+	a.list(repos, "NOTE: new git repositories in this project:")
+	a.list(files, "NOTE: these files changed during the session:")
+	a.list(closed, "NOTE: contain could not look inside these folders:")
+	if !before.Complete || !now.Complete {
+		say("this project is too large to check every folder for planted git hooks and editor tasks.")
+	}
+}
+
+func (a *app) list(paths []string, title string) {
+	if len(paths) == 0 {
 		return
 	}
-	found, complete := agent.Changed(a.work, protected, start)
-	found = slices.DeleteFunc(found, func(f string) bool { return slices.Contains(guarded, f) }) // already dealt with
-	if len(found) > 0 {
-		say("WARNING: these files changed during the session and other programs may run them outside the lock. Check them first:")
-		for _, f := range found {
-			fmt.Fprintf(os.Stderr, "    %q\n", strings.TrimPrefix(f, a.work+"/"))
+	say("%s", title)
+	for i, p := range paths {
+		if i == 20 {
+			fmt.Fprintf(os.Stderr, "    and %d more\n", len(paths)-i)
+			break
 		}
-	}
-	if !complete {
-		say("this project is too large to check every folder for planted git hooks and editor tasks.")
+		fmt.Fprintf(os.Stderr, "    %q\n", strings.TrimPrefix(p, a.work+"/"))
 	}
 }
 

@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -206,29 +205,4 @@ func withRoots(shared, home string, f func(s, h *os.Root) error) error {
 	}
 	defer h.Close()
 	return f(s, h)
-}
-
-// Changed lists files matching a protected pattern that appeared or changed
-// since start. The lock stops direct changes; this catches a folder prepared
-// elsewhere and moved in whole.
-func Changed(workdir string, protected func(string) bool, start time.Time) (found []string, complete bool) {
-	deadline := time.Now().Add(5 * time.Second)
-	complete = true
-	filepath.WalkDir(workdir, func(p string, d os.DirEntry, err error) error {
-		if time.Now().After(deadline) || len(found) >= 20 {
-			complete = false
-			return filepath.SkipAll
-		}
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() || !protected(p) {
-			return nil
-		}
-		if st, err := d.Info(); err == nil && ctime(st).After(start) {
-			found = append(found, p)
-		}
-		return nil
-	})
-	return found, complete
 }

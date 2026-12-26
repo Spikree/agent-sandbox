@@ -88,14 +88,14 @@ func TestEverydayGitWorks(t *testing.T) {
 	t.Parallel()
 	p := newProject(t, "")
 	out := p.agent(everydayGit)
-	if strings.Contains(out, "WARNING") {
+	if strings.Contains(out, "WARNING") || strings.Contains(out, "NOTE:") {
 		t.Error("ordinary git use caused a warning:", out)
 	}
 	if strings.Contains(out, "error:") {
 		t.Error(out)
 	}
 	want(t, out, "GIT-OK", "by Test T Person <t@example.com>", "work...origin/main", "new git settings", "github.com/x/y.git")
-	if strings.Contains(p.agent("true"), "WARNING") {
+	if o := p.agent("true"); strings.Contains(o, "WARNING") || strings.Contains(o, "NOTE:") {
 		t.Error("warned although nothing happened")
 	}
 	want(t, p.outside("git status -sb; git log --oneline; git fsck; git tag; cat .git/config"), "work...origin/main", " two", " one", "v1", "filemode")

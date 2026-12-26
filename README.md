@@ -43,8 +43,10 @@ Please read this part.
   `package.json` scripts, Makefile or tests in a normal terminal, they can do
   anything you can. Review changes first, especially small ones in odd places.
 - **A nested git repository can be a trap.** The agent can prepare one elsewhere and
-  move it into a subfolder with git hooks or settings that run a program when you
-  use git in there. contain warns about this when the session ends, not before.
+  move it into the project, as a new folder or in place of an old one. Its hooks or
+  settings can run a program when you use git in there, and sometimes when you use
+  git in the main folder. contain lists new repositories when the session ends, not
+  before, so do not use git in the project outside contain while an agent runs.
 - **It does not undo mistakes inside the folder.** The agent can delete your
   project. Use git and push often.
 - **It still sees** your computer's network name, your user name, the macOS
