@@ -149,3 +149,24 @@ func TestInstructionFilesAreNoted(t *testing.T) {
 		t.Error("noted without a change")
 	}
 }
+
+func TestVeryLargeFolder(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, "")
+	p.outside(`mkdir -p media/raw; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do /usr/sbin/mkfile -n 40m media/raw/$i; done; echo n > media/notes`)
+	want(t, p.agent(`rm media/raw/1 media/notes; echo done`), `"media/raw" is very large`, "done", "1 file changed")
+	if out := p.run("changes"); strings.Contains(out, "raw") {
+		t.Error("lists what it did not save:", out)
+	}
+	p.outside(`/usr/sbin/mkfile -n 40m media/raw/1`)
+	want(t, p.answer("n\n", "echo done"), `"media/raw" is very large. Save it too`, "done")
+	if out := p.answer("n\n", "echo done"); strings.Contains(out, "very large") {
+		t.Error("asked twice:", out)
+	}
+	os.Remove(p.data + "/approvals.json")
+	want(t, p.answer("y\n", "rm media/raw/2; echo done"), "Save it too", "done", "1 file changed")
+	want(t, p.run("undo", "-y"), `bring back   "media/raw/2"`, "1 file put back")
+	if st, err := os.Stat(p.work + "/media/raw/2"); err != nil || st.Size() != 40<<20 {
+		t.Error("not brought back:", err)
+	}
+}
