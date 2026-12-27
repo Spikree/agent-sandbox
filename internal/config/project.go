@@ -183,6 +183,13 @@ hide = []
 [features]
 # git_setup = false
 
+# What "contain undo" can take back. These win over your own settings.
+[undo]
+# enabled = false
+# keep = 10                       # how many sessions
+# max_file = "50MB"               # bigger files are not saved
+# skip = ["node_modules", "data"] # folders that are not saved; replaces the usual list
+
 # ----------------------------------------------------------------------------
 # WARNING: RISKY OPTIONS
 #

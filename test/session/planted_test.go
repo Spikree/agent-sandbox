@@ -26,7 +26,7 @@ mv src "$HOME/src" && git init -q "$HOME/src" && mv "$HOME/src" src
 mv lib/other lib/renamed
 echo done`)
 	want(t, out, "done", warning, `"sub"`, `"plain"`, `"link"`, `"src"`, `"lib/renamed"`)
-	for _, no := range []string{"many", `"lib/deep"`, "/.git", "files changed"} {
+	for _, no := range []string{"many", `"lib/deep"`, "/.git", "these files changed"} {
 		if strings.Contains(out, no) {
 			t.Errorf("should not mention %s: %s", no, out)
 		}
@@ -34,7 +34,7 @@ echo done`)
 
 	// The same repository, now with other hooks.
 	out = p.agent(`mv lib/deep "$HOME/deep" && rm -rf "$HOME/deep/.git/hooks" && mv "$HOME/hooks" "$HOME/deep/.git/hooks" && mv "$HOME/deep" lib/deep && echo done`)
-	want(t, out, "done", "files changed", `"lib/deep/.git/hooks/pre-commit"`)
+	want(t, out, "done", "these files changed", `"lib/deep/.git/hooks/pre-commit"`)
 
 	// A folder that git can use but contain cannot list.
 	out = p.agent(`mkdir -p "$HOME/box/shut" && git init -q "$HOME/box/shut" && mv "$HOME/box" box && chmod 311 box && echo done`)

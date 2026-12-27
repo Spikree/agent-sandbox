@@ -92,7 +92,74 @@ func (r Risky) check() error {
 	return nil
 }
 
+// Undo says what contain saves before and after each session.
+type Undo struct {
+	Enabled *bool    `toml:"enabled"`
+	Keep    *int     `toml:"keep"`
+	Skip    []string `toml:"skip"`
+	MaxFile *string  `toml:"max_file"`
+}
+
+// Saves is the outcome.
+type Saves struct {
+	Enabled bool
+	Keep    int
+	Skip    []string
+	MaxFile int64
+}
+
+// DefaultSkip lists folders that a tool can make again.
+var DefaultSkip = []string{
+	"node_modules", ".venv", "venv", "__pycache__", ".next", ".nuxt", ".turbo", ".cache",
+	"target", "Pods", ".gradle", ".build", "DerivedData", ".terraform", ".tox",
+}
+
+func (u Undo) over(o Saves) Saves {
+	if u.Enabled != nil {
+		o.Enabled = *u.Enabled
+	}
+	if u.Keep != nil {
+		o.Keep = *u.Keep
+	}
+	if u.Skip != nil {
+		o.Skip = u.Skip
+	}
+	if u.MaxFile != nil {
+		o.MaxFile, _ = size(*u.MaxFile) // checked when it was read
+	}
+	return o
+}
+
+func (u Undo) check() error {
+	if u.Keep != nil && (*u.Keep < 1 || *u.Keep > 1000) {
+		return errors.New("undo: keep must be from 1 to 1000. To switch undo off, use enabled = false")
+	}
+	if u.MaxFile != nil {
+		if _, err := size(*u.MaxFile); err != nil {
+			return err
+		}
+	}
+	for _, s := range u.Skip {
+		if err := lock.CheckPattern(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var sizeText = regexp.MustCompile(`^([1-9][0-9]{0,5}) ?(KB|MB|GB)$`)
+
+func size(s string) (int64, error) {
+	m := sizeText.FindStringSubmatch(strings.ToUpper(strings.TrimSpace(s)))
+	if m == nil {
+		return 0, fmt.Errorf("undo: max_file must be a size like \"50MB\", not %q", s)
+	}
+	n, err := strconv.ParseInt(m[1], 10, 64)
+	return n * map[string]int64{"KB": 1e3, "MB": 1e6, "GB": 1e9}[m[2]], err
+}
+
 type Project struct {
+	Undo            Undo     `toml:"undo"`
 	Risky           Risky    `toml:"risky"`
 	Features        Features `toml:"features"`
 	UnknownSites    string   `toml:"unknown_sites"`
@@ -114,6 +181,7 @@ type Config struct {
 	Files        Files              `toml:"files"`
 	Features     Features           `toml:"features"`
 	Risky        Risky              `toml:"risky"`
+	Undo         Undo               `toml:"undo"`
 	Projects     map[string]Project `toml:"projects"`
 	File         *Project           `toml:"-"` // the project's own file, already limited
 }
@@ -203,6 +271,18 @@ local_servers = true      # dev servers and tests on this Mac (not ports your ot
 home_tools = true         # nvm, pyenv, cargo and similar tools in your home folder, read-only
 home_network = true       # ask about devices on your own network; false blocks them
 
+# contain saves your files before and after each session, so that "contain undo"
+# can take back what happened in it. The copies stay on this Mac.
+[undo]
+enabled = true
+keep = 10                 # how many sessions
+max_file = "50MB"         # bigger files are not saved
+# Folders that are not saved, because a tool can make them again:
+skip = [
+  "node_modules", ".venv", "venv", "__pycache__", ".next", ".nuxt", ".turbo", ".cache",
+  "target", "Pods", ".gradle", ".build", "DerivedData", ".terraform", ".tox",
+]
+
 # ----------------------------------------------------------------------------
 # WARNING: RISKY OPTIONS
 #
@@ -229,6 +309,7 @@ home_network = true       # ask about devices on your own network; false blocks 
 # local_ports = [5432]          # let the agent use another program on this Mac, such as a database
 # features.git_setup = false    # any of the features above, for this project only
 # risky.git_push = "ask"        # any of the risky options above, for this project only
+# undo.enabled = false          # any of the undo settings above, for this project only
 `
 
 // Create writes the settings file if there is none yet.
@@ -248,6 +329,7 @@ func Create(path string) (created bool, err error) {
 type Effective struct {
 	On                       On
 	Risks                    Risks
+	Undo                     Saves
 	Repos                    []string // online repositories the agent may use with the user's login
 	UnknownSites             string
 	Sites                    []string
@@ -289,7 +371,7 @@ func (c Config) check(path string) error {
 	if !validUnknown(c.UnknownSites) {
 		return bad("unknown_sites must be \"ask\", \"block\" or \"allow\", not %q", c.UnknownSites)
 	}
-	if err := c.Risky.check(); err != nil {
+	if err := errors.Join(c.Risky.check(), c.Undo.check()); err != nil {
 		return bad("%v", err)
 	}
 	pats := slices.Concat(c.Files.Hide, c.Files.Show, c.Files.Protect, c.Files.ReadOnly)
@@ -301,7 +383,7 @@ func (c Config) check(path string) error {
 		if p.UnknownSites != "" && !validUnknown(p.UnknownSites) {
 			return bad("project %q: unknown_sites must be \"ask\", \"block\" or \"allow\"", dir)
 		}
-		if err := p.Risky.check(); err != nil {
+		if err := errors.Join(p.Risky.check(), p.Undo.check()); err != nil {
 			return bad("project %q: %v", dir, err)
 		}
 		for _, u := range p.Unprotect {
@@ -348,9 +430,10 @@ func (c Config) For(workdir string, saved Saved, canon func(string) (string, err
 	e := Effective{UnknownSites: c.UnknownSites, Hide: c.Files.Hide, Show: slices.Concat(c.Files.Show, saved.Show), LocalPorts: slices.Clone(saved.Ports), Protect: c.Files.Protect, ReadOnly: c.Files.ReadOnly, PassEnv: c.PassEnv}
 	e.On = c.Features.over(On{true, true, true, true, true, true, true})
 	e.Risks, e.Repos = c.Risky.over(Risks{GitPush: "off", BrewInstall: "off"}), saved.Repos
+	e.Undo = c.Undo.over(Saves{Enabled: true, Keep: 10, Skip: DefaultSkip, MaxFile: 50e6})
 	raw := slices.Concat(c.AllowSites, saved.Sites)
 	apply := func(p Project) {
-		e.On, e.Risks = p.Features.over(e.On), p.Risky.over(e.Risks)
+		e.On, e.Risks, e.Undo = p.Features.over(e.On), p.Risky.over(e.Risks), p.Undo.over(e.Undo)
 		if p.UnknownSites != "" {
 			e.UnknownSites = p.UnknownSites
 		}
@@ -410,6 +493,8 @@ type Saved struct {
 	Granted []string `json:"granted,omitempty"` // settings of the project's file the user agreed to
 	Guards  []string `json:"guards,omitempty"`  // what the project's file protected last time
 	Repos   []string `json:"repos,omitempty"`   // repositories to use with the user's git login
+	Big     []string `json:"big,omitempty"`     // very large folders to save for undo
+	NotBig  []string `json:"notbig,omitempty"`  // and those not to save
 }
 
 func LoadSaved(path string) (map[string]Saved, error) {

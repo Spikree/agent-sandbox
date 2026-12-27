@@ -40,6 +40,12 @@ const usage = `contain runs an AI coding agent so it can only reach the folder y
   contain hide <file>       hide it again
   contain port <number>     let an agent use another program on this Mac, e.g. a database
   contain unport <number>   take that back
+  contain changes           list the files the last session changed
+  contain undo              put everything back to before the last session
+  contain undo <file>       put back one file or folder
+  contain undo <number>     go back to before that session
+  contain redo              take back the last undo
+  contain history           list the saved sessions
   contain log               show the connections made from this folder
   contain config            open the settings file
   contain version
@@ -86,7 +92,7 @@ func run(args []string) (int, error) {
 		return 0, nil
 	case "config":
 		return 0, openConfig()
-	case "init", "claude", "status", "check", "log", "allow", "disallow", "show", "hide", "port", "unport":
+	case "init", "claude", "status", "check", "log", "allow", "disallow", "show", "hide", "port", "unport", "changes", "undo", "redo", "history":
 	case "codex":
 		return 1, errors.New("Codex is not supported yet, only Claude Code is")
 	default:
@@ -111,6 +117,12 @@ func run(args []string) (int, error) {
 		return 0, a.check()
 	case "log":
 		return 0, a.showLog()
+	case "history":
+		return 0, a.showHistory()
+	case "changes":
+		return 0, a.showChanges(args[1:])
+	case "undo", "redo":
+		return 0, a.undo(args[1:], args[0] == "redo")
 	}
 	if len(args) != 2 {
 		return 2, fmt.Errorf("use: contain %s <%s>", args[0], map[string]string{"allow": "site", "disallow": "site", "show": "file", "hide": "file", "port": "number", "unport": "number"}[args[0]])
@@ -253,6 +265,8 @@ func (a *app) claude(args []string) (int, error) {
 	if err := a.askHidden(); err != nil {
 		return 1, err
 	}
+	rec := a.record()
+	defer rec.stop()
 	logf, err := proxy.OpenLog(a.logPath())
 	if err != nil {
 		return 1, err
@@ -338,7 +352,8 @@ func (a *app) claude(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	before := agent.Look(a.work, protected, lookFor)
+	watched := func(p string) bool { return protected(p) || agent.Instructions(p) }
+	before := agent.Look(a.work, watched, lookFor)
 	if err := ses.start(); err != nil {
 		return 1, err
 	}
@@ -349,6 +364,7 @@ func (a *app) claude(args []string) (int, error) {
 		say("the login was not saved: %v", e)
 	}
 	// Changes to these were either made or already checked by contain.
+	rec.end()
 	a.afterwards(px, before, protected, append(ses.writable, filepath.Join(a.work, ".git", "config")))
 	return code, err
 }
@@ -360,8 +376,22 @@ func (a *app) afterwards(px *proxy.Proxy, before agent.Snapshot, protected func(
 	if n := px.Blocked.Load(); n > 0 {
 		say("%d connection attempts were blocked. See them with: contain log", n)
 	}
-	now := agent.Look(a.work, protected, lookFor)
+	now := agent.Look(a.work, func(p string) bool { return protected(p) || agent.Instructions(p) }, lookFor)
 	repos, files, closed := now.Since(before)
+	var told []string
+	files = slices.DeleteFunc(files, func(f string) bool {
+		if protected(f) {
+			return false
+		}
+		told = append(told, strings.Trim(strconv.Quote(strings.TrimPrefix(f, a.work+"/")), `"`))
+		return true
+	})
+	if n := len(told); n > 5 {
+		told = append(told[:5], fmt.Sprintf("and %d more", n-5))
+	}
+	if len(told) > 0 {
+		say("NOTE: %s changed during the session", strings.Join(told, ", "))
+	}
 	files = slices.DeleteFunc(files, func(f string) bool { return slices.Contains(guarded, f) }) // already dealt with
 	a.list(repos, "NOTE: new git repositories in this project:")
 	a.list(files, "NOTE: these files changed during the session:")
@@ -549,6 +579,8 @@ Risky options, off unless you switch them on
   shared_tmp          %s
   docker              %s
 
+Undo                  %s
+
 In this folder it cannot
   read                %s
     except            %s
@@ -564,6 +596,7 @@ sees your messages and whatever the agent reads.
 		onOff(a.eff.On.GitSetup, "on"), onOff(a.eff.On.GitIdentity, "on"), onOff(a.eff.On.RememberChoices, "on"),
 		onOff(a.eff.On.GoDownloads, "on"), onOff(a.eff.On.HomeTools, "on"), onOff(a.eff.On.HomeNetwork, "ask first"),
 		a.eff.Risks.GitPush, a.eff.Risks.BrewInstall, onOff(a.eff.Risks.SharedTmp, "ON"), onOff(a.eff.Risks.Docker, "ON - the agent can reach every file through it"),
+		onOff(a.eff.Undo.Enabled, fmt.Sprintf("on, for the last %d sessions", a.eff.Undo.Keep)),
 		list(a.eff.Hide), list(a.eff.Show), list(a.eff.Protect), list(a.eff.ReadOnly))
 	return nil
 }

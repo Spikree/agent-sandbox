@@ -107,3 +107,10 @@ func (s Snapshot) Since(before Snapshot) (repos, files, closed []string) {
 	}
 	return repos, files, closed
 }
+
+// Instructions tells whether path is a file that agents take orders from. A
+// change there also counts for an agent that is started without contain.
+func Instructions(path string) bool {
+	n := filepath.Base(path)
+	return (strings.EqualFold(n, "CLAUDE.md") || strings.EqualFold(n, "AGENTS.md")) && !strings.Contains(path, "/node_modules/")
+}

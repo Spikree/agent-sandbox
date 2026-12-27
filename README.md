@@ -47,8 +47,9 @@ Please read this part.
   settings can run a program when you use git in there, and sometimes when you use
   git in the main folder. contain lists new repositories when the session ends, not
   before, so do not use git in the project outside contain while an agent runs.
-- **It does not undo mistakes inside the folder.** The agent can delete your
-  project. Use git and push often.
+- **Undo does not cover everything.** `contain undo` puts files back, but not
+  commits, pushes, databases, or [what it does not save](#undo). Still use git and
+  push often.
 - **It still sees** your computer's network name, your user name, the macOS
   version, the Mac model, and your IP address through the sites it uses.
 - **It only covers agents started with contain.** Not the Claude desktop app,
@@ -81,6 +82,12 @@ contain show <file>       let an agent read a hidden file here, e.g. .env
 contain hide <file>       hide it again
 contain port <number>     let an agent use another program, e.g. a database
 contain unport <number>   take that back
+contain changes           list the files the last session changed
+contain undo              put everything back to before the last session
+contain undo src/app.js   put back one file or folder
+contain undo 3            go back to before session 3
+contain redo              take back the last undo
+contain history           list the saved sessions
 contain log               show the connections made from this folder
 contain config            open the settings file
 ```
@@ -187,6 +194,34 @@ one project.
   your saved registry logins.
 
 Pushes and installs are listed in `contain log`.
+
+### Undo
+
+contain saves your files before and after each session, in its own folder on this
+Mac. The agent cannot reach the copies, and your git is not involved.
+
+`contain undo` lists what it will do and asks first. It puts back only the files
+that changed during the session, so work you did in other files since then stays.
+If you edited one of the same files, it tells you. `contain redo` takes an undo
+back, until the next session starts.
+
+Not saved, so not put back:
+
+- `.git` folders, so commits and branches stay as they are
+- files that are hidden from the agent, such as `.env`
+- folders in `skip`, such as `node_modules`, and files above `max_file`
+- folders above 500 MB, unless you say yes when contain asks
+
+contain cannot tell who changed a file. What you or another program change while an
+agent runs counts as part of that session.
+
+```toml
+[undo]
+enabled = true
+keep = 10             # sessions
+max_file = "50MB"
+skip = ["node_modules", "data"]   # replaces the usual list
+```
 
 ### Read-only files
 

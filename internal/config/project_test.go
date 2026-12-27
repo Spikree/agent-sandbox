@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -125,5 +126,20 @@ func TestProjectTemplate(t *testing.T) {
 	}
 	if _, asks := p.Limit(Defaults().For("/p", Saved{}, same), func(string) bool { return false }); len(asks) != 10 {
 		t.Error(len(asks), asks)
+	}
+}
+
+func TestUndoTemplateListsTheDefaults(t *testing.T) {
+	path := t.TempDir() + "/config.toml"
+	if _, err := Create(path); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	same := func(s string) (string, error) { return s, nil }
+	if got, plain := c.For("/x", Saved{}, same).Undo, Defaults().For("/x", Saved{}, same).Undo; !reflect.DeepEqual(got, plain) || !got.Enabled || got.MaxFile != 50e6 {
+		t.Errorf("%+v is not %+v", got, plain)
 	}
 }
