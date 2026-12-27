@@ -1,9 +1,11 @@
 package history
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -22,8 +24,9 @@ type Store interface {
 	// Load gives a text for every saved path that differs if the item differs.
 	// Folders, if they are kept at all, have the text Folder.
 	Load(id string) (map[string]string, error)
-	// Write puts saved items back into the project, over what is there.
-	Write(id string, paths []string) error
+	// Write puts saved items back into the project, over what is there. Each is
+	// written under the name temp first, so that it is never there by half.
+	Write(id string, paths []string, temp string) error
 	// Prune forgets every state that is not listed.
 	Prune(keep []string) error
 }
@@ -63,10 +66,28 @@ type step struct {
 	Sessions []int    `json:"sessions"`
 }
 
+// job is an undo or redo that is under way. As in a database, it is written
+// down before the first file is touched and crossed out after the last one. If
+// contain is cut off in between, Finish completes it.
+type job struct {
+	From     State  `json:"from"` // the project before
+	Items    []part `json:"items"`
+	Sessions []int  `json:"sessions"`
+	Redo     bool   `json:"redo,omitempty"`
+	Temp     string `json:"temp"`
+}
+
+type part struct {
+	Path   string `json:"path"`
+	ID     string `json:"id"` // the state that it is brought to
+	Folder bool   `json:"folder,omitempty"`
+}
+
 type record struct {
 	Last     int       `json:"last"`
 	Sessions []Session `json:"sessions"`
 	Redo     []step    `json:"redo,omitempty"`
+	Job      *job      `json:"job,omitempty"`
 }
 
 type History struct {
@@ -150,10 +171,19 @@ func (h *History) write() error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(h.file()+".new", b, 0o600); err != nil {
+	// Everything that was written before has to be on the disk before this is,
+	// and this before contain goes on. Only then does it survive a power cut.
+	if err := replace(h.file(), (*os.File).Sync, func(w io.Writer) error { _, err := w.Write(b); return err }); err != nil {
 		return err
 	}
-	return os.Rename(h.file()+".new", h.file())
+	return syncFolder(os.Open(h.dir))
+}
+
+func syncFolder(d *os.File, err error) error {
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
 }
 
 func (h *History) save(s Scan) (State, error) {
@@ -161,13 +191,13 @@ func (h *History) save(s Scan) (State, error) {
 	return State{ID: id, Left: s.Left}, err
 }
 
-func (h *History) load(s State) (map[string]string, error) {
-	if m, ok := h.files[s.ID]; ok {
+func (h *History) load(id string) (map[string]string, error) {
+	if m, ok := h.files[id]; ok {
 		return m, nil
 	}
-	m, err := h.store.Load(s.ID)
+	m, err := h.store.Load(id)
 	if err == nil {
-		h.files[s.ID] = m
+		h.files[id] = m
 	}
 	return m, err
 }
@@ -235,6 +265,12 @@ func (h *History) prune() error {
 	for _, r := range h.rec.Redo {
 		ids = append(ids, r.From.ID, r.To.ID)
 	}
+	if j := h.rec.Job; j != nil {
+		ids = append(ids, j.From.ID)
+		for _, i := range j.Items {
+			ids = append(ids, i.ID)
+		}
+	}
 	slices.Sort(ids)
 	return h.store.Prune(slices.Compact(ids))
 }
@@ -268,11 +304,11 @@ func count(d []Change) (n int) {
 // diff lists what differs between two states, except in folders that one of
 // them did not look into.
 func (h *History) diff(from, to State) ([]Change, error) {
-	a, err := h.load(from)
+	a, err := h.load(from.ID)
 	if err != nil {
 		return nil, err
 	}
-	b, err := h.load(to)
+	b, err := h.load(to.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -401,11 +437,11 @@ func (p *Plan) there(work, path string) bool {
 
 // add plans to bring one path to the state in from.
 func (p *Plan) add(h *History, path string, from State, expect string, expected bool) error {
-	then, err := h.load(from)
+	then, err := h.load(from.ID)
 	if err != nil {
 		return err
 	}
-	now, err := h.load(p.now)
+	now, err := h.load(p.now.ID)
 	if err != nil {
 		return err
 	}
@@ -475,7 +511,7 @@ func (h *History) Undo(n int, path string, s Scan) (Plan, error) {
 		if err != nil {
 			return p, err
 		}
-		end, err := h.load(after)
+		end, err := h.load(after.ID)
 		if err != nil {
 			return p, err
 		}
@@ -490,7 +526,7 @@ func (h *History) Undo(n int, path string, s Scan) (Plan, error) {
 			if k == nil {
 				k = &known{expect: v, there: ok}
 				seen[c.Path] = k
-			} else if later, err := h.load(k.from); err != nil {
+			} else if later, err := h.load(k.from.ID); err != nil {
 				return p, err
 			} else if w, had := later[c.Path]; had != ok || w != v {
 				k.edited = true // between two sessions
@@ -538,7 +574,7 @@ func (h *History) Redo(s Scan) (Plan, error) {
 	}
 	r := h.rec.Redo[len(h.rec.Redo)-1]
 	p.redo = &r
-	left, err := h.load(r.To)
+	left, err := h.load(r.To.ID)
 	if err != nil {
 		return p, err
 	}
@@ -554,7 +590,92 @@ func (h *History) Redo(s Scan) (Plan, error) {
 // Apply carries out a plan. It returns what could not be put back; the rest has
 // been. look takes a fresh scan, to check the outcome against the plan.
 func (h *History) Apply(p Plan, look func() (Scan, error)) (failed map[string]string, err error) {
+	j := &job{From: p.now, Sessions: p.marks, Temp: ".contain-" + rand.Text() + ".tmp"}
+	if p.redo != nil {
+		j.Sessions, j.Redo = p.redo.Sessions, true
+	}
+	for _, i := range p.Items {
+		j.Items = append(j.Items, part{i.Path, i.from.ID, i.folder})
+	}
+	h.rec.Job = j
+	if err := h.write(); err != nil {
+		return nil, err
+	}
+	return h.run(look, nil, nil)
+}
+
+// Unfinished is "undo" or "redo" if one was cut off.
+func (h *History) Unfinished() string {
+	switch j := h.rec.Job; {
+	case j == nil:
+		return ""
+	case j.Redo:
+		return "redo"
+	}
+	return "undo"
+}
+
+// Finish completes an undo or redo that was cut off. Files that someone changed
+// after that stay as they are. It returns how many files were put back in all.
+func (h *History) Finish(look func() (Scan, error)) (files int, failed map[string]string, err error) {
+	j := h.rec.Job
+	root, err := os.OpenRoot(h.work)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer root.Close()
+	for _, i := range j.Items {
+		remove(root, filepath.Join(filepath.Dir(i.Path), j.Temp))
+	}
+	s, err := look()
+	if err != nil {
+		return 0, nil, err
+	}
+	now, err := h.save(s)
+	if err != nil {
+		return 0, nil, err
+	}
+	have, err1 := h.load(now.ID)
+	was, err2 := h.load(j.From.ID)
+	if err := errors.Join(err1, err2); err != nil {
+		return 0, nil, err
+	}
+	done, edited := map[string]bool{}, map[string]string{}
+	for _, i := range j.Items {
+		m, err := h.load(i.ID)
+		if err != nil {
+			return 0, nil, err
+		}
+		want, wanted := m[i.Path]
+		cur, there := have[i.Path]
+		old, before := was[i.Path]
+		unsaved := now.left(i.Path) != ""
+		switch {
+		case i.Folder:
+			done[i.Path] = there == wanted || unsaved || there && cur != Folder
+		case there == wanted && cur == want && !unsaved:
+			done[i.Path] = true
+		case there && before && cur == old: // not its turn yet
+		case !there && (!unsaved || j.From.left(i.Path) != ""):
+		default:
+			edited[i.Path] = "changed after the " + h.Unfinished() + " was cut off"
+		}
+	}
+	for _, i := range j.Items {
+		if !i.Folder {
+			files++
+		}
+	}
+	failed, err = h.run(look, done, edited)
+	return files - len(failed), failed, err
+}
+
+// run carries out the job that is written down, except for what is done already
+// or was edited since, and crosses it out.
+func (h *History) run(look func() (Scan, error), done map[string]bool, edited map[string]string) (failed map[string]string, err error) {
+	j := h.rec.Job
 	failed = map[string]string{}
+	maps.Copy(failed, edited)
 	root, err := os.OpenRoot(h.work)
 	if err != nil {
 		return nil, err
@@ -562,28 +683,35 @@ func (h *History) Apply(p Plan, look func() (Scan, error)) (failed map[string]st
 	defer root.Close()
 	want := map[string]string{} // path to what should be there
 	write := map[string][]string{}
-	for _, i := range p.Items {
-		m, err := h.load(i.from)
+	var gone []part
+	for _, i := range j.Items {
+		m, err := h.load(i.ID)
 		if err != nil {
 			return nil, err
 		}
-		if v, ok := m[i.Path]; ok {
+		v, ok := m[i.Path]
+		if ok {
 			want[i.Path] = v
-			write[i.from.ID] = append(write[i.from.ID], i.Path)
+		}
+		if done[i.Path] || edited[i.Path] != "" {
+			continue
+		}
+		if ok {
+			write[i.ID] = append(write[i.ID], i.Path)
+		} else {
+			gone = append(gone, i)
 		}
 	}
 	// What has to go comes first, the deepest first, to make room.
 	keep := map[string]map[string]bool{}
-	for _, i := range slices.Backward(p.Items) {
-		if _, ok := want[i.Path]; !ok {
-			if keep[i.from.ID] == nil {
-				keep[i.from.ID] = h.folders(i.from)
-			}
-			if err := remove(root, i.Path); err != nil {
-				failed[i.Path] = plain(err)
-			} else {
-				tidy(root, i.Path, keep[i.from.ID])
-			}
+	for _, i := range slices.Backward(gone) {
+		if keep[i.ID] == nil {
+			keep[i.ID] = h.folders(i.ID)
+		}
+		if err := remove(root, i.Path); err != nil {
+			failed[i.Path] = plain(err)
+		} else {
+			tidy(root, i.Path, keep[i.ID])
 		}
 	}
 	var problems error
@@ -596,7 +724,7 @@ func (h *History) Apply(p Plan, look func() (Scan, error)) (failed map[string]st
 			}
 			return err != nil
 		})
-		problems = errors.Join(problems, h.store.Write(id, ready))
+		problems = errors.Join(problems, h.store.Write(id, ready, j.Temp))
 	}
 	// Do not trust any of the above: look at what is there now.
 	s, err := look()
@@ -607,15 +735,18 @@ func (h *History) Apply(p Plan, look func() (Scan, error)) (failed map[string]st
 	if err != nil {
 		return failed, errors.Join(problems, err)
 	}
-	have, err := h.load(now)
+	have, err := h.load(now.ID)
 	if err != nil {
 		return failed, errors.Join(problems, err)
 	}
-	st := step{From: p.now, To: now, Sessions: p.marks}
-	for _, i := range p.Items {
+	st := step{From: j.From, To: now, Sessions: j.Sessions}
+	for _, i := range j.Items {
+		if edited[i.Path] != "" {
+			continue // a redo must not touch it either
+		}
 		st.Paths = append(st.Paths, i.Path)
 		v, ok := want[i.Path]
-		if w, there := have[i.Path]; i.folder || there == ok && w == v {
+		if w, there := have[i.Path]; i.Folder || there == ok && w == v {
 			delete(failed, i.Path)
 		} else if failed[i.Path] == "" {
 			failed[i.Path] = "it could not be written, or the saved copy is damaged"
@@ -624,22 +755,24 @@ func (h *History) Apply(p Plan, look func() (Scan, error)) (failed map[string]st
 	if len(failed) > 0 {
 		st.Sessions = nil // not all of it, so it can be tried again
 	}
-	if p.redo != nil {
+	if j.Redo {
 		if len(failed) == 0 {
-			h.mark(p.redo.Sessions, false)
+			h.mark(j.Sessions, false)
 			h.rec.Redo = h.rec.Redo[:len(h.rec.Redo)-1]
 		}
 	} else if len(st.Paths) > 0 || len(st.Sessions) > 0 {
 		h.mark(st.Sessions, true)
 		h.rec.Redo = append(h.rec.Redo, st)
 	}
-	return failed, h.write() // failed says it all, whatever the problems were
+	h.rec.Job = nil
+	// failed says it all, whatever the problems were.
+	return failed, errors.Join(syncFolder(root.Open(".")), h.write())
 }
 
 // folders lists every folder that a state knows of.
-func (h *History) folders(s State) map[string]bool {
+func (h *History) folders(id string) map[string]bool {
 	out := map[string]bool{}
-	m, _ := h.load(s)
+	m, _ := h.load(id)
 	for p, v := range m {
 		if v == Folder {
 			out[p] = true

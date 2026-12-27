@@ -69,17 +69,22 @@ func (s store) known() map[string]stamp {
 }
 
 func (s store) remember(m map[string]stamp) error {
-	return replace(filepath.Join(s.dir, "known"), func(w io.Writer) error { return gob.NewEncoder(w).Encode(m) })
+	return replace(filepath.Join(s.dir, "known"), flush, func(w io.Writer) error { return gob.NewEncoder(w).Encode(m) })
 }
 
+// flush hands a file to the disk, but does not wait until the disk itself is
+// done with it as Sync does. That would take too long for every single file; one
+// Sync after them covers them all.
+func flush(f *os.File) error { return unix.Fsync(int(f.Fd())) }
+
 // replace writes a file so that it is either the old or the complete new one.
-func replace(path string, write func(io.Writer) error) error {
+func replace(path string, sync func(*os.File) error, write func(io.Writer) error) error {
 	f, err := os.OpenFile(path+".new", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
 	b := bufio.NewWriter(f)
-	if err := errors.Join(write(b), b.Flush(), f.Close()); err != nil {
+	if err := errors.Join(write(b), b.Flush(), sync(f), f.Close()); err != nil {
 		return err
 	}
 	return os.Rename(path+".new", path)
@@ -159,7 +164,7 @@ func (s store) Save(entries []Entry) (string, error) {
 	sum := sha256.Sum256(b.Bytes())
 	id := hex.EncodeToString(sum[:])
 	if _, err := os.Stat(s.state(id)); err != nil {
-		if err := replace(s.state(id), func(w io.Writer) error {
+		if err := replace(s.state(id), flush, func(w io.Writer) error {
 			z, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
 			_, err := z.Write(b.Bytes())
 			return errors.Join(err, z.Close())
@@ -206,6 +211,9 @@ func (s store) keep(root *os.Root, path, tmp string, flags uint32) (string, erro
 	if _, err := os.Stat(s.file(hash)); err == nil {
 		return hash, os.Remove(tmp)
 	}
+	if err := flush(c); err != nil {
+		return "", err
+	}
 	return hash, os.Rename(tmp, s.file(hash))
 }
 
@@ -248,7 +256,7 @@ func (s store) Load(id string) (map[string]string, error) {
 	return m, nil
 }
 
-func (s store) Write(id string, paths []string) error {
+func (s store) Write(id string, paths []string, temp string) error {
 	m, err := s.Load(id)
 	if err != nil {
 		return err
@@ -260,7 +268,7 @@ func (s store) Write(id string, paths []string) error {
 	defer root.Close()
 	var errs []error
 	for _, p := range paths {
-		if err := s.put(root, p, m[p]); err != nil {
+		if err := s.put(root, p, m[p], temp); err != nil {
 			errs = append(errs, fmt.Errorf("%q: %w", p, err))
 		}
 	}
@@ -268,7 +276,7 @@ func (s store) Write(id string, paths []string) error {
 }
 
 // put makes path what v says. The caller has checked that no link is on the way.
-func (s store) put(root *os.Root, path, v string) error {
+func (s store) put(root *os.Root, path, v, temp string) error {
 	if v == Folder {
 		if st, err := root.Lstat(path); err == nil && !st.IsDir() {
 			if err := root.Remove(path); err != nil {
@@ -282,11 +290,12 @@ func (s store) put(root *os.Root, path, v string) error {
 	if err := root.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	// Write beside it and move it into place, so that an interruption never
+	// leaves half a file, and other names of the old file are not affected.
+	at := filepath.Join(dir, temp)
+	defer root.Remove(at) // is gone if all went well
 	if t, ok := strings.CutPrefix(v, "link "); ok {
-		if err := root.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		return root.Symlink(t, path)
+		return errors.Join(root.Symlink(t, at), root.Rename(at, filepath.Join(dir, name)))
 	}
 	mode, hash, _ := strings.Cut(v, " ")
 	perm, err := strconv.ParseUint(mode, 8, 9)
@@ -303,12 +312,7 @@ func (s store) put(root *os.Root, path, v string) error {
 		return err
 	}
 	defer d.Close()
-	// Write beside it and move it into place, so that an interruption never
-	// leaves half a file, and other names of the old file are not affected.
-	tmp := fmt.Sprintf(".contain-%d.tmp", os.Getpid())
-	at := filepath.Join(dir, tmp)
-	defer root.Remove(at) // is gone if all went well
-	if unix.Fclonefileat(int(src.Fd()), int(d.Fd()), tmp, 0) != nil {
+	if unix.Fclonefileat(int(src.Fd()), int(d.Fd()), temp, 0) != nil {
 		f, err := root.OpenFile(at, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err != nil {
 			return err
@@ -327,7 +331,7 @@ func (s store) put(root *os.Root, path, v string) error {
 		return errors.Join(err, errors.New("the saved copy is damaged"))
 	}
 	now := time.Now() // so that build tools notice
-	return errors.Join(root.Chtimes(at, now, now), root.Chmod(at, fs.FileMode(perm)), root.Rename(at, filepath.Join(dir, name)))
+	return errors.Join(root.Chtimes(at, now, now), root.Chmod(at, fs.FileMode(perm)), flush(f), root.Rename(at, filepath.Join(dir, name)))
 }
 
 func hashOf(r io.Reader) (string, error) {

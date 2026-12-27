@@ -205,6 +205,10 @@ that changed during the session, so work you did in other files since then stays
 If you edited one of the same files, it tells you. `contain redo` takes an undo
 back, until the next session starts.
 
+An undo is never left half done. contain writes down what it is about to do first,
+as databases do. If it is killed or the power goes in between, it finishes the job
+the next time you start a session or run `contain undo`.
+
 Not saved, so not put back:
 
 - `.git` folders, so commits and branches stay as they are
@@ -213,7 +217,8 @@ Not saved, so not put back:
 - folders above 500 MB, unless you say yes when contain asks
 
 contain cannot tell who changed a file. What you or another program change while an
-agent runs counts as part of that session.
+agent runs counts as part of that session. If contain was killed during a session,
+so does what changes until you next start one.
 
 ```toml
 [undo]

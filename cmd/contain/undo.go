@@ -68,25 +68,53 @@ func (a *app) record() *recording {
 		say("this session cannot be undone: %v", err)
 		return nil
 	}
-	s, err := a.scan(true)
-	if err != nil {
-		return fail(err)
-	}
-	r := &recording{a: a}
 	f, alone, err := history.Busy(a.historyDir())
 	if err != nil {
 		return fail(err)
 	}
-	r.running = f
-	err = history.With(a.historyDir(), a.work, false, func(h *history.History) error {
-		r.n, err = h.Begin(s, alone)
-		return err
-	})
+	r := &recording{a: a, running: f}
+	if alone {
+		err = history.With(a.historyDir(), a.work, false, func(h *history.History) error {
+			_, err := a.finish(h)
+			return err
+		})
+	}
+	var s history.Scan
+	if err == nil {
+		s, err = a.scan(true)
+	}
+	if err == nil {
+		err = history.With(a.historyDir(), a.work, false, func(h *history.History) error {
+			r.n, err = h.Begin(s, alone)
+			return err
+		})
+	}
 	if err != nil {
 		f.Close()
 		return fail(err)
 	}
 	return r
+}
+
+// finish completes an undo or redo that was cut off, if there is one.
+func (a *app) finish(h *history.History) (did bool, err error) {
+	what := h.Unfinished()
+	if what == "" {
+		return false, nil
+	}
+	n, failed, err := h.Finish(func() (history.Scan, error) { return a.scan(false) })
+	if err != nil {
+		return true, fmt.Errorf("the last %s was cut off and could not be finished: %w", what, err)
+	}
+	say("the last %s was cut off. It is finished now: %s put back.", what, files(n))
+	notPutBack(failed)
+	return true, nil
+}
+
+func notPutBack(failed map[string]string) {
+	for _, f := range slices.Sorted(maps.Keys(failed)) {
+		fmt.Printf("    not put back: %q (%s)\n", f, failed[f])
+	}
 }
 
 // leaveBig decides on very large folders, by asking once about each. Without a
@@ -237,6 +265,10 @@ func (a *app) undo(args []string, redo bool) error {
 		return errors.New("use: contain undo, contain undo <session number>, or contain undo <file>")
 	}
 	return a.history(true, func(h *history.History) error {
+		// Going on after this would take back one session more than was meant.
+		if did, err := a.finish(h); did {
+			return err
+		}
 		look := func() (history.Scan, error) { return a.scan(false) }
 		s, err := look()
 		if err != nil {
@@ -316,9 +348,7 @@ func (a *app) undo(args []string, redo bool) error {
 		}
 		fmt.Println()
 		if len(failed) > 0 {
-			for _, f := range slices.Sorted(maps.Keys(failed)) {
-				fmt.Printf("    not put back: %q (%s)\n", f, failed[f])
-			}
+			notPutBack(failed)
 			return errors.New("some files could not be put back")
 		}
 		return nil

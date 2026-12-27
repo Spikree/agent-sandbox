@@ -350,6 +350,114 @@ func TestCutOffSession(t *testing.T) {
 	w.same("after the next start", before)
 }
 
+// cutter is a store that stops contain for good after a few files.
+type cutter struct {
+	Store
+	after int
+}
+
+func (c cutter) Write(id string, paths []string, temp string) error {
+	n := min(c.after, len(paths))
+	c.Store.Write(id, paths[:n], temp)
+	if n < len(paths) { // half a file
+		w := c.Store.(store).work
+		os.WriteFile(filepath.Join(w, filepath.Dir(paths[n]), temp), []byte("hal"), 0o600)
+	}
+	panic("cut off")
+}
+
+func (w *world) cutOff(after int, plan func(*History, Scan) (Plan, error)) {
+	defer func() {
+		if recover() == nil {
+			w.Error("was not cut off")
+		}
+	}()
+	w.with(func(h *History, s Scan) error {
+		p, err := plan(h, s)
+		if err != nil {
+			w.Fatal(err)
+		}
+		h.store = cutter{h.store, after}
+		h.Apply(p, w.look)
+		return nil
+	})
+}
+
+func (w *world) finish(what string) (n int, failed map[string]string) {
+	w.Helper()
+	if err := w.with(func(h *History, _ Scan) (err error) {
+		if h.Unfinished() != what {
+			w.Fatalf("unfinished: %q", h.Unfinished())
+		}
+		n, failed, err = h.Finish(w.look)
+		if h.Unfinished() != "" {
+			w.Error("still unfinished")
+		}
+		return
+	}); err != nil {
+		w.Fatal(err)
+	}
+	return
+}
+
+func lastUndo(h *History, s Scan) (Plan, error) { return h.Undo(0, "", s) }
+func lastRedo(h *History, s Scan) (Plan, error) { return h.Redo(s) }
+
+func TestCutOffUndo(t *testing.T) {
+	for after := range 8 {
+		t.Run(fmt.Sprint(after), func(t *testing.T) {
+			w := setup(t)
+			w.sh(start)
+			before := tree(w.work)
+			w.session(`echo ONE > src/a; rm -r src/deep; mkdir -p new/dir; echo n > new/dir/f; ln -sf other/c link; echo 2 > nothing; rm go.sh; mv other Other`)
+			w.sh(`echo mine >> src/a; echo mine > mine`) // the user goes on
+			done := tree(w.work)
+
+			w.cutOff(after, lastUndo)
+			_, failed := w.finish("undo")
+			w.none(failed)
+			w.sh(`rm mine`)
+			w.same("undo", before)
+			w.sh(`echo mine > mine`)
+
+			w.cutOff(after, lastRedo)
+			w.cutOff2(after)
+			_, failed = w.finish("redo")
+			w.none(failed)
+			w.same("redo", done)
+			w.undo(0, "")
+			w.sh(`rm mine`)
+			w.same("undo again", before)
+		})
+	}
+}
+
+// cutOff2 cuts off the finishing as well.
+func (w *world) cutOff2(after int) {
+	defer func() { recover() }()
+	w.with(func(h *History, _ Scan) error {
+		h.store = cutter{h.store, after / 2}
+		h.Finish(w.look)
+		return nil
+	})
+}
+
+// What someone did after the crash is not overwritten.
+func TestEditedAfterACutOffUndo(t *testing.T) {
+	w := setup(t)
+	w.sh(`echo a > a; echo b > b; echo c > c; echo d > d`)
+	w.session(`echo A > a; echo B > b; echo C > c; echo D > d; echo E > e; mkdir f; echo F > f/f`)
+	w.cutOff(2, lastUndo) // a and b are back
+	w.sh(`echo mine > a; echo mine > c; echo mine > e; mkdir f; echo mine > f/mine`)
+	n, failed := w.finish("undo")
+	if n != 3 || len(failed) != 3 || failed["a"] == "" || failed["c"] == "" || failed["e"] == "" {
+		t.Error(n, failed)
+	}
+	w.sh(`test "$(cat a b c d e f/*)" = "$(printf 'mine\nb\nmine\nd\nmine\nmine')"`)
+	w.redo()
+	w.sh(`test "$(cat a b c d e f/*)" = "$(printf 'mine\nB\nmine\nD\nmine\nF\nmine')"`)
+}
+
 func TestNotWhileAnAgentRuns(t *testing.T) {
 	w := setup(t)
 	w.session(`echo 1 > a`)
