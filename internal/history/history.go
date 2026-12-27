@@ -618,7 +618,7 @@ func (h *History) Apply(p Plan, look func() (Scan, error)) (failed map[string]st
 		if w, there := have[i.Path]; i.folder || there == ok && w == v {
 			delete(failed, i.Path)
 		} else if failed[i.Path] == "" {
-			failed[i.Path] = "is not as it was"
+			failed[i.Path] = "it could not be written, or the saved copy is damaged"
 		}
 	}
 	if len(failed) > 0 {
@@ -633,10 +633,7 @@ func (h *History) Apply(p Plan, look func() (Scan, error)) (failed map[string]st
 		h.mark(st.Sessions, true)
 		h.rec.Redo = append(h.rec.Redo, st)
 	}
-	if len(failed) == 0 {
-		problems = nil
-	}
-	return failed, errors.Join(problems, h.write())
+	return failed, h.write() // failed says it all, whatever the problems were
 }
 
 // folders lists every folder that a state knows of.

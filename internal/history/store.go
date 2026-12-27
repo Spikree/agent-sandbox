@@ -1,150 +1,385 @@
 package history
 
 import (
+	"bufio"
 	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/gob"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
+	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
-// git keeps the contents in a git repository of contain's own. The project's
-// .git is not involved.
-type git struct{ dir, work string }
+// store is contain's own way of keeping contents:
+//
+//	files/ab/cdef...   one copy of every version of every file, named by its hash
+//	states/<id>        the list of paths of one state, and which version each has
+//	known              dates and hashes of the last save, so that a file that has
+//	                   not changed since is not read again
+//
+// On an APFS disk a copy shares its space with the original until one of them
+// changes.
+type store struct{ dir, work string }
+
+// stamp changes whenever a file does. A program cannot set the ctime in it.
+type stamp struct {
+	Ino                uint64
+	Size, Mtime, Ctime int64
+	Hash               string
+}
 
 func NewStore(dir, work string) (Store, error) {
-	g := git{dir, work}
-	if _, err := os.Stat(filepath.Join(dir, "ready")); err == nil {
-		return g, nil
-	}
-	if _, err := exec.LookPath("git"); err != nil {
-		return nil, errors.New("git is not installed")
-	}
-	// Names and contents are kept exactly as they are, and nothing of the
-	// project's or user's git settings applies.
-	config := `[core]
-	repositoryformatversion = 0
-	filemode = true
-	symlinks = true
-	ignorecase = false
-	precomposeunicode = false
-	protectHFS = false
-	protectNTFS = false
-	autocrlf = false
-	safecrlf = false
-	hooksPath = /dev/null
-	looseCompression = 1
-[gc]
-	auto = 0
-`
-	for _, d := range []string{"info", "objects", "refs"} {
-		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
+	s := store{dir, work}
+	for i := range 256 {
+		if err := os.MkdirAll(filepath.Join(dir, "files", fmt.Sprintf("%02x", i)), 0o700); err != nil {
 			return nil, err
 		}
 	}
-	return g, errors.Join(
-		os.WriteFile(filepath.Join(dir, "HEAD"), []byte("ref: refs/heads/none\n"), 0o600),
-		os.WriteFile(filepath.Join(dir, "config"), []byte(config), 0o600),
-		os.WriteFile(filepath.Join(dir, "info/attributes"), []byte("* -text -eol -ident -filter -working-tree-encoding\n"), 0o600),
-		os.WriteFile(filepath.Join(dir, "ready"), nil, 0o600))
+	return s, os.MkdirAll(filepath.Join(dir, "states"), 0o700)
 }
 
-func (g git) run(in []byte, args ...string) ([]byte, error) {
-	c := exec.Command("git", append([]string{"--git-dir=" + g.dir, "--work-tree=" + g.work, "--literal-pathspecs"}, args...)...)
-	c.Dir = g.work
-	for _, v := range os.Environ() {
-		if !strings.HasPrefix(v, "GIT_") {
-			c.Env = append(c.Env, v)
+func (s store) file(hash string) string {
+	return filepath.Join(s.dir, "files", hash[:2], hash[2:])
+}
+func (s store) state(id string) string { return filepath.Join(s.dir, "states", id) }
+
+func (s store) known() map[string]stamp {
+	m := map[string]stamp{}
+	if f, err := os.Open(filepath.Join(s.dir, "known")); err == nil {
+		defer f.Close()
+		if gob.NewDecoder(bufio.NewReader(f)).Decode(&m) != nil {
+			return map[string]stamp{} // everything is read again
 		}
 	}
-	c.Env = append(c.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1", "GIT_OPTIONAL_LOCKS=0")
-	c.Stdin = bytes.NewReader(in)
-	var problem bytes.Buffer
-	c.Stderr = &problem
-	out, err := c.Output()
-	if err != nil {
-		return nil, fmt.Errorf("git %s: %w: %.300s", args[0], err, strings.TrimSpace(problem.String()))
-	}
-	return out, nil
+	return m
 }
 
-func (g git) Save(entries []Entry) (string, error) {
-	old, err := g.run(nil, "ls-files", "-z")
+func (s store) remember(m map[string]stamp) error {
+	return replace(filepath.Join(s.dir, "known"), func(w io.Writer) error { return gob.NewEncoder(w).Encode(m) })
+}
+
+// replace writes a file so that it is either the old or the complete new one.
+func replace(path string, write func(io.Writer) error) error {
+	f, err := os.OpenFile(path+".new", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	b := bufio.NewWriter(f)
+	if err := errors.Join(write(b), b.Flush(), f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(path+".new", path)
+}
+
+func (s store) Save(entries []Entry) (string, error) {
+	root, err := os.OpenRoot(s.work)
 	if err != nil {
 		return "", err
 	}
-	now := map[string]bool{}
-	var add, drop bytes.Buffer
+	defer root.Close()
+	old, now := s.known(), make(map[string]stamp, len(entries))
+	type job struct {
+		path string
+		stamp
+		flags uint32
+	}
+	var jobs []job
 	for _, e := range entries {
-		if !e.Info.IsDir() {
-			now[e.Path] = true
-			add.WriteString(e.Path + "\x00")
+		if !e.Info.Mode().IsRegular() {
+			continue
+		}
+		st := e.Info.Sys().(*syscall.Stat_t)
+		k := stamp{st.Ino, st.Size, st.Mtimespec.Nano(), st.Ctimespec.Nano(), ""}
+		o := old[e.Path]
+		if k.Hash = o.Hash; k == o {
+			now[e.Path] = k
+			continue
+		}
+		jobs = append(jobs, job{e.Path, k, st.Flags})
+	}
+	todo := make(chan int)
+	errs := make([]error, len(jobs))
+	var wg sync.WaitGroup
+	for w := range min(8, len(jobs)) {
+		wg.Go(func() {
+			tmp := filepath.Join(s.dir, "new"+strconv.Itoa(w))
+			for i := range todo {
+				jobs[i].Hash, errs[i] = s.keep(root, jobs[i].path, tmp, jobs[i].flags)
+			}
+		})
+	}
+	for i := range jobs {
+		todo <- i
+	}
+	close(todo)
+	wg.Wait()
+	for i, j := range jobs {
+		if errs[i] == nil {
+			now[j.path] = j.stamp
+		} else if !errors.Is(errs[i], fs.ErrNotExist) { // gone since the scan
+			return "", fmt.Errorf("%q: %w", j.path, errs[i])
 		}
 	}
-	for _, p := range strings.Split(string(old), "\x00") {
-		if p != "" && !now[p] {
-			drop.WriteString(p + "\x00")
+
+	var b bytes.Buffer
+	for _, e := range entries {
+		var v string
+		switch m := e.Info.Mode(); {
+		case m.IsDir():
+			v = Folder
+		case m.IsRegular():
+			k, ok := now[e.Path]
+			if !ok {
+				continue
+			}
+			v = fmt.Sprintf("%03o %s", m.Perm(), k.Hash)
+		default:
+			t, err := root.Readlink(e.Path)
+			if err != nil {
+				continue
+			}
+			v = "link " + t
 		}
+		fmt.Fprintf(&b, "%q %q\n", e.Path, v)
 	}
-	if drop.Len() > 0 {
-		if _, err := g.run(drop.Bytes(), "update-index", "--force-remove", "-z", "--stdin"); err != nil {
+	sum := sha256.Sum256(b.Bytes())
+	id := hex.EncodeToString(sum[:])
+	if _, err := os.Stat(s.state(id)); err != nil {
+		if err := replace(s.state(id), func(w io.Writer) error {
+			z, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
+			_, err := z.Write(b.Bytes())
+			return errors.Join(err, z.Close())
+		}); err != nil {
 			return "", err
 		}
 	}
-	if _, err := g.run(add.Bytes(), "update-index", "--add", "--remove", "--replace", "-z", "--stdin"); err != nil {
-		return "", err
+	if len(jobs) == 0 && len(now) == len(old) {
+		return id, nil
 	}
-	out, err := g.run(nil, "write-tree")
+	return id, s.remember(now)
+}
+
+// keep copies one file into the store and returns its hash. The hash is taken
+// from the copy, which nobody else can change.
+func (s store) keep(root *os.Root, path, tmp string, flags uint32) (string, error) {
+	f, err := root.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", err
 	}
-	id := strings.TrimSpace(string(out))
-	_, err = g.run(nil, "update-ref", "refs/contain/"+id, id)
-	return id, err
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return "", fs.ErrNotExist
+	}
+	os.Remove(tmp)
+	// A locked file would give a copy that cannot be moved.
+	if flags&(unix.UF_IMMUTABLE|unix.UF_APPEND) != 0 || unix.Fclonefileat(int(f.Fd()), unix.AT_FDCWD, tmp, 0) != nil {
+		if err := copyTo(tmp, f); err != nil {
+			return "", err
+		}
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		return "", err
+	}
+	c, err := os.Open(tmp)
+	if err != nil {
+		return "", err
+	}
+	defer c.Close()
+	hash, err := hashOf(c)
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(s.file(hash)); err == nil {
+		return hash, os.Remove(tmp)
+	}
+	return hash, os.Rename(tmp, s.file(hash))
 }
 
-func (g git) Load(id string) (map[string]string, error) {
-	out, err := g.run(nil, "ls-tree", "-r", "-z", id)
+func copyTo(path string, r io.Reader) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(f, r)
+	return errors.Join(err, f.Close())
+}
+
+func (s store) Load(id string) (map[string]string, error) {
+	f, err := os.Open(s.state(id))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	z, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, err
+	}
+	b, err := io.ReadAll(z)
 	if err != nil {
 		return nil, err
 	}
 	m := map[string]string{}
-	for _, l := range strings.Split(string(out), "\x00") {
-		if v, p, ok := strings.Cut(l, "\t"); ok {
-			m[p] = v
+	for l := range strings.Lines(string(b)) {
+		q, err := strconv.QuotedPrefix(l)
+		if err != nil {
+			return nil, err
 		}
+		p, err1 := strconv.Unquote(q)
+		v, err2 := strconv.Unquote(strings.TrimSpace(l[len(q):]))
+		if err := errors.Join(err1, err2); err != nil {
+			return nil, err
+		}
+		m[p] = v
 	}
 	return m, nil
 }
 
-func (g git) Write(id string, paths []string) error {
-	if len(paths) == 0 {
-		return nil
-	}
-	_, err := g.run([]byte(strings.Join(paths, "\x00")+"\x00"), "restore", "--source="+id, "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul")
-	return err
-}
-
-func (g git) Prune(keep []string) error {
-	out, err := g.run(nil, "for-each-ref", "--format=%(refname)", "refs/contain/")
+func (s store) Write(id string, paths []string) error {
+	m, err := s.Load(id)
 	if err != nil {
 		return err
 	}
-	var drop strings.Builder
-	for _, r := range strings.Fields(string(out)) {
-		used := false
-		for _, k := range keep {
-			used = used || r == "refs/contain/"+k
-		}
-		if !used {
-			drop.WriteString("delete " + r + "\n")
-		}
-	}
-	if _, err := g.run([]byte(drop.String()), "update-ref", "--stdin"); err != nil {
+	root, err := os.OpenRoot(s.work)
+	if err != nil {
 		return err
 	}
-	_, err = g.run(nil, "gc", "-q", "--prune=now")
-	return err
+	defer root.Close()
+	var errs []error
+	for _, p := range paths {
+		if err := s.put(root, p, m[p]); err != nil {
+			errs = append(errs, fmt.Errorf("%q: %w", p, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// put makes path what v says. The caller has checked that no link is on the way.
+func (s store) put(root *os.Root, path, v string) error {
+	if v == Folder {
+		if st, err := root.Lstat(path); err == nil && !st.IsDir() {
+			if err := root.Remove(path); err != nil {
+				return err
+			}
+		}
+		return root.MkdirAll(path, 0o755)
+	}
+	dir, name := filepath.Split(path)
+	dir = filepath.Clean("./" + dir)
+	if err := root.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if t, ok := strings.CutPrefix(v, "link "); ok {
+		if err := root.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return root.Symlink(t, path)
+	}
+	mode, hash, _ := strings.Cut(v, " ")
+	perm, err := strconv.ParseUint(mode, 8, 9)
+	if err != nil || len(hash) != 64 {
+		return fmt.Errorf("not understood: %q", v)
+	}
+	src, err := os.Open(s.file(hash))
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	d, err := root.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	// Write beside it and move it into place, so that an interruption never
+	// leaves half a file, and other names of the old file are not affected.
+	tmp := fmt.Sprintf(".contain-%d.tmp", os.Getpid())
+	at := filepath.Join(dir, tmp)
+	defer root.Remove(at) // is gone if all went well
+	if unix.Fclonefileat(int(src.Fd()), int(d.Fd()), tmp, 0) != nil {
+		f, err := root.OpenFile(at, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(f, src)
+		if err := errors.Join(err, f.Close()); err != nil {
+			return err
+		}
+	}
+	f, err := root.Open(at)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if got, err := hashOf(f); err != nil || got != hash {
+		return errors.Join(err, errors.New("the saved copy is damaged"))
+	}
+	now := time.Now() // so that build tools notice
+	return errors.Join(root.Chtimes(at, now, now), root.Chmod(at, fs.FileMode(perm)), root.Rename(at, filepath.Join(dir, name)))
+}
+
+func hashOf(r io.Reader) (string, error) {
+	h := sha256.New()
+	_, err := io.Copy(h, r)
+	return hex.EncodeToString(h.Sum(nil)), err
+}
+
+func (s store) Prune(keep []string) error {
+	used := map[string]bool{}
+	for _, id := range keep {
+		m, err := s.Load(id)
+		if err != nil {
+			return err
+		}
+		for _, v := range m {
+			if _, hash, ok := strings.Cut(v, " "); ok {
+				used[hash] = true
+			}
+		}
+	}
+	// First forget, then delete: the other way round, a later save could take a
+	// file for kept that is gone.
+	known := s.known()
+	maps.DeleteFunc(known, func(_ string, k stamp) bool { return !used[k.Hash] })
+	if err := s.remember(known); err != nil {
+		return err
+	}
+	states, err := os.ReadDir(filepath.Join(s.dir, "states"))
+	if err != nil {
+		return err
+	}
+	for _, d := range states {
+		if !slices.Contains(keep, d.Name()) {
+			if err := os.Remove(s.state(d.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	for i := range 256 {
+		sub := fmt.Sprintf("%02x", i)
+		list, err := os.ReadDir(filepath.Join(s.dir, "files", sub))
+		if err != nil {
+			return err
+		}
+		for _, d := range list {
+			if !used[sub+d.Name()] {
+				if err := os.Remove(filepath.Join(s.dir, "files", sub, d.Name())); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
