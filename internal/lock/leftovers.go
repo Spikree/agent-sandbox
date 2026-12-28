@@ -41,8 +41,10 @@ func Members(marker string) ([]int, error) {
 	var out []int
 	for _, p := range procs {
 		pid := C.pid_t(p.Proc.P_pid)
-		// Programs without any lock may use both.
-		if pid > 1 && p.Proc.P_stat != 5 /* zombie */ && C.may_look_up(pid, mine) != 0 && C.may_look_up(pid, other) == 0 {
+		// Programs without any lock may use both. Ask about the other one first: a
+		// program that goes into some other lock between the two questions would
+		// answer yes and then no, and be taken for one of ours.
+		if pid > 1 && p.Proc.P_stat != 5 /* zombie */ && C.may_look_up(pid, other) == 0 && C.may_look_up(pid, mine) != 0 {
 			out = append(out, int(pid))
 		}
 	}

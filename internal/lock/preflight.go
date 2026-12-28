@@ -60,8 +60,10 @@ func Preflight(profile string, s Spec, canaryDir string) error {
 		b, err := c.CombinedOutput()
 		return string(b), err
 	}
-	if out, err := run("/bin/cat", inside); err != nil || out != token {
-		return fmt.Errorf("the lock did not start properly: %s", strings.TrimSpace(out))
+	if out, err := run("/bin/cat", inside); err != nil {
+		return fmt.Errorf("the lock did not start properly: %w %s", err, strings.TrimSpace(out))
+	} else if out != token {
+		return fmt.Errorf("the lock did not start properly: a test file came back as %q", out)
 	}
 	if out, _ := run("/bin/cat", outside); strings.Contains(out, token) {
 		return fmt.Errorf("a file outside the project could be read")
