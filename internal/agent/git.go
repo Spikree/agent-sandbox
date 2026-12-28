@@ -13,16 +13,25 @@ import (
 // in the project itself still wins.
 const GitIdentityFile = ".contain-gitconfig"
 
-// GitIdentity returns the user's own git name and email.
-func GitIdentity() (name, email string) {
+// FindGit returns the installed git, or "".
+func FindGit() string {
 	git, err := exec.LookPath("git")
 	if err != nil {
-		return
+		return ""
 	}
 	if git == "/usr/bin/git" { // without developer tools this would open an installer
 		if exec.Command("/usr/bin/xcode-select", "-p").Run() != nil {
-			return
+			return ""
 		}
+	}
+	return git
+}
+
+// GitIdentity returns the user's own git name and email.
+func GitIdentity() (name, email string) {
+	git := FindGit()
+	if git == "" {
+		return
 	}
 	get := func(k string) string {
 		c := exec.Command(git, "config", "--global", "--get", k)

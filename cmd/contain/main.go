@@ -351,8 +351,11 @@ func (a *app) claude(args []string) (int, error) {
 	for _, r := range a.warnings() {
 		say("RISKY: %s", r)
 	}
-	for _, p := range a.unmatched() {
+	for _, p := range a.unmatched(func(p config.Project) []string { return p.ReadOnly }) {
 		say("WARNING: read_only %q matches no file here, so it protects nothing yet. Check the spelling.", p)
+	}
+	for _, p := range a.unmatched(func(p config.Project) []string { return p.Hide }) {
+		say("WARNING: hide %q matches no file here, so it hides nothing yet. Check the spelling.", p)
 	}
 	if a.eff.UnknownSites == "allow" {
 		say("WARNING: every site is allowed. Claude could send this project anywhere.")
@@ -365,6 +368,10 @@ func (a *app) claude(args []string) (int, error) {
 	}
 	watched := func(p string) bool { return protected(p) || agent.Instructions(p) }
 	before := agent.Look(a.work, watched, lookFor)
+	versions, err := a.gitVersions(s, profile)
+	if err != nil {
+		return 1, err
+	}
 	if err := ses.start(); err != nil {
 		return 1, err
 	}
@@ -378,6 +385,7 @@ func (a *app) claude(args []string) (int, error) {
 	// Changes to these were either made or already checked by contain.
 	rec.end()
 	a.afterwards(px, before, protected, append(ses.writable, filepath.Join(a.work, ".git", "config")))
+	versions()
 	return code, err
 }
 
@@ -413,6 +421,40 @@ func (a *app) afterwards(px *proxy.Proxy, before agent.Snapshot, protected func(
 	}
 }
 
+// gitVersions looks at what git holds now. The function it returns looks again
+// and tells about other versions of files that the agent may not change.
+func (a *app) gitVersions(s lock.Spec, profile string) (func(), error) {
+	program := agent.FindGit()
+	if program == "" {
+		return func() {}, nil
+	}
+	protected, err := lock.Matcher(a.work, s.Protect)
+	if err != nil {
+		return nil, err
+	}
+	g := &agent.Git{Workdir: a.work, Protected: protected, Run: func(argv []string) *exec.Cmd {
+		return lock.Command(profile, a.env(s, nil), append([]string{program}, argv[1:]...))
+	}}
+	before, err1 := g.Look(lookFor)
+	return func() {
+		now, err2 := g.Look(lookFor)
+		found, err3 := g.Since(before, now)
+		if len(found) > 0 {
+			say("NOTE: git now holds another version of these protected files:")
+			for i, f := range found {
+				if i == 20 {
+					fmt.Fprintf(os.Stderr, "    and %d more\n", len(found)-i)
+					break
+				}
+				fmt.Fprintf(os.Stderr, "    %s\n", f)
+			}
+		}
+		if err := errors.Join(err1, err2, err3); err != nil {
+			say("could not fully check git for other versions of protected files: %v", err)
+		}
+	}, nil
+}
+
 func (a *app) list(paths []string, title string) {
 	if len(paths) == 0 {
 		return
@@ -427,17 +469,17 @@ func (a *app) list(paths []string, title string) {
 	}
 }
 
-// unmatched returns this project's read_only entries that fit no file, which
-// is most likely a typing mistake.
-func (a *app) unmatched() []string {
+// unmatched returns the entries in one of this project's lists that fit no file,
+// which is most likely a typing mistake.
+func (a *app) unmatched(list func(config.Project) []string) []string {
 	var out []string
 	var mine [][]string
 	if a.file != nil {
-		mine = append(mine, a.file.ReadOnly)
+		mine = append(mine, list(*a.file))
 	}
 	for dir, p := range a.cfg.Projects {
 		if d, err := folder.Canonical(dir); err == nil && d == a.work {
-			mine = append(mine, p.ReadOnly)
+			mine = append(mine, list(p))
 		}
 	}
 	for _, pats := range mine {

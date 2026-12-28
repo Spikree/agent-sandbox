@@ -254,7 +254,9 @@ there, contain locks that name too, for `read_only` and for hidden files.
 
 It protects the files on disk, not your git history: the agent can still commit a
 different version of a file, which you would get by checking out or merging that
-commit. Look at `git diff` before you merge or push. It also cannot stop the agent
+commit. contain tells you when the session ends if git holds another version of a
+protected file, in a branch, the stash or what is ready to commit. It does not look at
+tags, downloaded branches or repositories in subfolders. It also cannot stop the agent
 from writing a new file and making other code use that instead. Git commands inside
 the lock that need to change such a file, like switching branches, will fail.
 
