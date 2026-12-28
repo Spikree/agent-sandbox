@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -33,6 +34,9 @@ func (a *app) settle() error {
 		}
 	}
 	a.eff = a.cfg.For(a.work, a.saved, folder.Canonical)
+	a.eff.ReadOnly = a.fromHere(a.eff.ReadOnly)
+	a.eff.Hide = a.fromHere(a.eff.Hide)
+	a.eff.Undo.Skip = a.fromHere(a.eff.Undo.Skip)
 	for i, f := range a.eff.ReadOnlyFolders {
 		var err error
 		if a.eff.ReadOnlyFolders[i], err = folder.Check(f, a.home, a.data); err != nil {
@@ -44,6 +48,44 @@ func (a *app) settle() error {
 		a.tools = agent.HomeTools(a.home)
 	}
 	return nil
+}
+
+// fromHere lets a path start with the name of the project folder itself: in the
+// folder shop, "shop/pay.ts" means pay.ts, unless there is a folder shop inside.
+//
+// The agent can make such a folder, which must not open the file the next time.
+// So contain remembers what a path meant, and then covers both. "show" does not
+// work this way, because a wrong guess there would reveal a file.
+func (a *app) fromHere(paths []string) (out []string) {
+	name := filepath.Base(a.work)
+	st, err := os.Lstat(filepath.Join(a.work, name))
+	inside := err == nil && st.IsDir()
+	for _, p := range paths {
+		first, rest, _ := strings.Cut(strings.TrimPrefix(p, "/"), "/")
+		here := rest != "" && strings.EqualFold(first, name) && (!inside || slices.Contains(a.saved.FromHere, p))
+		if !here || inside {
+			out = append(out, p)
+		}
+		if here {
+			out = append(out, "/"+rest)
+			if !slices.Contains(a.here, p) {
+				a.here = append(a.here, p)
+			}
+		}
+	}
+	return out
+}
+
+// rememberHere has to run before the agent does.
+func (a *app) rememberHere() error {
+	if !slices.ContainsFunc(a.here, func(p string) bool { return !slices.Contains(a.saved.FromHere, p) }) {
+		return nil
+	}
+	return a.edit(func(s *config.Saved) {
+		for _, p := range a.here {
+			s.FromHere = config.Toggle(s.FromHere, p, true)
+		}
+	})
 }
 
 // createProject makes the project's file at the first start. It is all comments

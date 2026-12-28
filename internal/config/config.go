@@ -495,6 +495,8 @@ type Saved struct {
 	Repos   []string `json:"repos,omitempty"`   // repositories to use with the user's git login
 	Big     []string `json:"big,omitempty"`     // very large folders to save for undo
 	NotBig  []string `json:"notbig,omitempty"`  // and those not to save
+	// paths in the settings that started with the project folder's own name
+	FromHere []string `json:"from_here,omitempty"`
 }
 
 func LoadSaved(path string) (map[string]Saved, error) {

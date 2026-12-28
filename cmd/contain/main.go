@@ -55,6 +55,7 @@ type app struct {
 	home, data, work, id string
 	cfg                  config.Config
 	eff                  config.Effective
+	here                 []string // paths that start with the project's own name
 	saved                config.Saved
 	file                 *config.Project // the project's contain.toml, as written
 	asks                 []config.Grant  // what it asks for that has no yes yet
@@ -266,6 +267,9 @@ func (a *app) claude(args []string) (int, error) {
 	if err := a.askHidden(); err != nil {
 		return 1, err
 	}
+	if err := a.rememberHere(); err != nil {
+		return 1, err
+	}
 	rec := a.record()
 	defer rec.stop()
 	logf, err := proxy.OpenLog(a.logPath())
@@ -431,7 +435,7 @@ func (a *app) unmatched() []string {
 	}
 	for _, pats := range mine {
 		for _, pat := range pats {
-			m, err := lock.Matcher(a.work, []string{pat})
+			m, err := lock.Matcher(a.work, a.fromHere([]string{pat}))
 			if err != nil {
 				continue // already refused when the settings were read
 			}

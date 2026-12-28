@@ -236,6 +236,10 @@ skip = ["node_modules", "data"]   # replaces the usual list
 the project, a path counts from the project folder, and a folder covers all it
 holds. The agent can still read these files.
 
+Starting with the project's own name works too: in a project folder called `shop`,
+`shop/pay.ts` means `pay.ts`, unless there is a folder `shop` inside it. The same
+goes for `hide` and undo's `skip`, but not for `show`.
+
 It protects the files on disk, not your git history: the agent can still commit a
 different version of a file, which you would get by checking out or merging that
 commit. Look at `git diff` before you merge or push. It also cannot stop the agent

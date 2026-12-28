@@ -53,3 +53,41 @@ for f in src/billing.ts src/pay/a.ts deep/x/rules.sql; do echo good > $f; done; 
 	b, _ := s.CombinedOutput()
 	want(t, string(b), "*.sql, src/billing.ts, src/pay")
 }
+
+// In a project folder called "work", "work/a" means a.
+func TestPathsWithTheProjectsOwnName(t *testing.T) {
+	t.Parallel()
+	const settings = "read_only = [\"work/a\", \"Work/src/*.sql\", \"/work/b\", \"work/typo\"]\nhide = [\"work/key\"]\nshow = [\"work/.env\"]\n"
+	const try = `for f in a src/x.sql b free work/a; do echo evil 2>/dev/null > $f; done; cat key .env 2>/dev/null; `
+	files := func(p *project) string {
+		return p.outside(`for f in a src/x.sql b free work/a; do printf '%s ' "$(cat $f 2>/dev/null)"; done`)
+	}
+	setup := func(more string) *project {
+		p := newProject(t, "")
+		p.outside(`mkdir src; for f in a src/x.sql b free; do echo good > $f; done; echo SECRET > key; echo SECRET > .env; ` + more)
+		os.WriteFile(p.work+"/contain.toml", []byte(settings), 0o644)
+		return p
+	}
+
+	p := setup("")
+	out := p.agent(try + `echo built > work && rm work && echo FILE-OK; mkdir work; echo planted > work/a; echo planted > work/key`)
+	if got := files(p); got != "good good good evil planted " || strings.Contains(out, "SECRET") {
+		t.Errorf("%q %s", got, out)
+	}
+	want(t, out, "FILE-OK", `"work/typo" matches no file`)
+	if strings.Contains(out, `"work/a" matches`) {
+		t.Error("warned about a path that works:", out)
+	}
+	// The agent made a folder "work", but the paths still mean the same.
+	out = p.agent(try)
+	if got := files(p); got != "good good good evil planted " || strings.Contains(out, "SECRET") {
+		t.Errorf("the second time: %q %s", got, out)
+	}
+
+	// With such a folder from the start, the paths mean what they say.
+	p = setup(`mkdir work; echo good > work/a`)
+	p.agent(try)
+	if got := files(p); got != "evil evil evil evil good " {
+		t.Errorf("with a folder of that name: %q", got)
+	}
+}
