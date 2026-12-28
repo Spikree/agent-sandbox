@@ -2,11 +2,13 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	xterm "golang.org/x/term"
 
@@ -104,6 +106,62 @@ func (a *app) createProject() error {
 		return err
 	}
 	return a.settle()
+}
+
+// init makes the project's file, or offers to add the settings it lacks.
+func (a *app) init(args []string) error {
+	yes := slices.Equal(args, []string{"-y"})
+	if len(args) > 0 && !yes {
+		return errors.New("use: contain init")
+	}
+	if a.file == nil {
+		if err := config.Init(a.work); err != nil {
+			return err
+		}
+		fmt.Printf("Created %s. Edit it, then run \"contain claude\".\n", filepath.Join(a.work, config.ProjectFile))
+		return nil
+	}
+	added, write, err := config.Update(a.work)
+	if err != nil {
+		return err
+	}
+	if added == "" {
+		fmt.Printf("Your %s has every setting already.\n", config.ProjectFile)
+		return nil
+	}
+	fmt.Printf("Your %s does not have these settings yet:\n\n", config.ProjectFile)
+	for l := range strings.Lines(added) {
+		fmt.Print("  + ", l)
+	}
+	fmt.Println("\nThey are added as comments, so nothing changes until you remove a #. Your own lines stay as they are.")
+	if !yes {
+		if !xterm.IsTerminal(int(os.Stdin.Fd())) {
+			return errors.New("nothing was changed. Add -y to do it without a question")
+		}
+		fmt.Print("Add them? [y/N] ")
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "y") {
+			fmt.Println("Nothing was changed.")
+			return nil
+		}
+	}
+	// An agent could reach the new file before it takes the place of the old one.
+	if err := os.MkdirAll(filepath.Dir(a.state("session.lock")), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(a.state("session.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return errors.New("an agent is still running in this folder. Quit it first")
+	}
+	if err := write(); err != nil {
+		return err
+	}
+	fmt.Println("Done.")
+	return nil
 }
 
 // askProject asks about settings in the project's file that give the agent more

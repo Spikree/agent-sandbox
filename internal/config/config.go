@@ -356,7 +356,7 @@ func Load(path string) (Config, error) {
 		return c, fmt.Errorf("%s: %w", path, err)
 	}
 	if u := md.Undecoded(); len(u) > 0 {
-		return c, fmt.Errorf("%s: unknown setting %q", path, u[0].String())
+		return c, unknown(path, u[0])
 	}
 	return c, c.check(path)
 }

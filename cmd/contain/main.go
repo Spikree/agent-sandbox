@@ -31,7 +31,8 @@ var version = "dev"
 const usage = `contain runs an AI coding agent so it can only reach the folder you are in.
 
   contain claude [...]      start Claude Code in this folder, locked
-  contain init              only make contain.toml, to set the rules before the first start
+  contain init              only make contain.toml, to set the rules before the first start.
+                            After an update: add the new settings to it
   contain status            show what an agent can and cannot reach here
   contain check             test the lock in this folder without starting an agent
   contain allow <site>      approve a site for this folder, e.g. registry.npmjs.org
@@ -105,11 +106,7 @@ func run(args []string) (int, error) {
 	}
 	switch args[0] {
 	case "init":
-		if err := config.Init(a.work); err != nil {
-			return 1, err
-		}
-		fmt.Printf("Created %s. Edit it, then run \"contain claude\".\n", filepath.Join(a.work, config.ProjectFile))
-		return 0, nil
+		return 0, a.init(args[1:])
 	case "claude":
 		return a.claude(args[1:])
 	case "status":

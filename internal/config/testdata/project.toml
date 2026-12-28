@@ -1,0 +1,32 @@
+# Every setting that contain.toml has ever had. NEVER remove or change a line
+# here, only add: files like this are in people's projects and must keep working.
+allow_sites = ["registry.npmjs.org"]
+read_only = ["src/billing.ts"]
+hide = ["data.csv"]
+unknown_sites = "block"
+show = [".env.test"]
+local_ports = [5432]
+read_only_folders = ["../lib"]
+pass_env = ["NODE_ENV"]
+unprotect = [".vscode"]
+
+[features]
+git_setup = false
+git_identity = false
+remember_choices = false
+go_downloads = false
+home_network = false
+local_servers = false
+home_tools = false
+
+[undo]
+enabled = false
+keep = 3
+max_file = "5MB"
+skip = ["node_modules"]
+
+[risky]
+git_push = "ask"
+brew_install = "ask"
+docker = true
+shared_tmp = true

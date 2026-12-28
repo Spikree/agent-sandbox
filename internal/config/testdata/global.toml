@@ -1,0 +1,35 @@
+# Every setting that ~/.contain/config.toml has ever had. NEVER remove or change
+# a line here, only add.
+level = "standard"
+unknown_sites = "block"
+allow_sites = ["registry.npmjs.org"]
+pass_env = ["NODE_ENV"]
+
+[files]
+hide = [".env"]
+show = [".env.example"]
+protect = [".vscode"]
+read_only = ["billing.ts"]
+
+[features]
+git_setup = false
+
+[undo]
+keep = 3
+
+[risky]
+git_push = "ask"
+
+[projects."/Users/me/code/shop"]
+allow_sites = ["registry.npmjs.org"]
+read_only = ["src/billing.ts"]
+hide = ["data.csv"]
+unknown_sites = "block"
+show = [".env.test"]
+local_ports = [5432]
+read_only_folders = ["/Users/me/lib"]
+pass_env = ["NODE_ENV"]
+unprotect = [".vscode"]
+features.git_setup = false
+undo.keep = 3
+risky.docker = true

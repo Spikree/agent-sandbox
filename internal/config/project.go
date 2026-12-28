@@ -19,6 +19,22 @@ import (
 // has said yes to that very setting. See Limit.
 const ProjectFile = "contain.toml"
 
+// unknown stops contain: the setting may be a protection that the user counts on.
+func unknown(path string, u toml.Key) error {
+	return fmt.Errorf("%s: unknown setting %q. Check the spelling, or update contain", path, u.String())
+}
+
+func parseProject(path, text string) (p Project, err error) {
+	md, err := toml.Decode(text, &p)
+	if err != nil {
+		return p, fmt.Errorf("%s: %w", path, err)
+	}
+	if u := md.Undecoded(); len(u) > 0 {
+		return p, unknown(path, u[0])
+	}
+	return p, nil
+}
+
 // LoadProject reads the project's file, if there is one.
 func (c Config) LoadProject(work, home string) (*Project, error) {
 	path := filepath.Join(work, ProjectFile)
@@ -40,13 +56,9 @@ func (c Config) LoadProject(work, home string) (*Project, error) {
 	if err != nil {
 		return nil, err
 	}
-	var p Project
-	md, err := toml.Decode(string(b), &p)
+	p, err := parseProject(path, string(b))
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	if u := md.Undecoded(); len(u) > 0 {
-		return nil, fmt.Errorf("%s: unknown setting %q", path, u[0].String())
+		return nil, err
 	}
 	for i, d := range p.ReadOnlyFolders { // people have their projects in different places
 		if rest, ok := strings.CutPrefix(d, "~/"); ok {

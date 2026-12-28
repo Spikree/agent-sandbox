@@ -80,7 +80,7 @@ Xcode and the iOS simulator have not been tested.
 
 ```
 contain claude [...]      start Claude Code in this folder, locked
-contain init              only make contain.toml, to set the rules before the first start
+contain init              only make contain.toml, or add settings that are new to it
 contain status            show what an agent can and cannot reach here
 contain check             test the lock without starting an agent
 contain allow <site>      approve a site for this folder
@@ -110,6 +110,10 @@ until you edit them:
 - **`contain.toml` in the project** says what this project needs, like a Dockerfile
   does for Docker. Keep it in git to share it. To set the rules before an agent
   starts for the first time, run `contain init` and edit the file.
+
+  After an update of contain your file keeps working as it is. To see settings that
+  are new, run `contain init` again: it shows what is missing and offers to add it,
+  as comments, without touching your own lines.
 - **`~/.contain/config.toml`** holds your defaults for every project.
 
 ### Project settings
