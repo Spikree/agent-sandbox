@@ -65,3 +65,13 @@ func Open(ctx context.Context, agent, url string) bool {
 	return Confirm(ctx, agent+" wants to open this page in your browser:\n\n"+url+
 		"\n\nThe page comes from a server it started. Your browser is not locked, so the page can connect to any site.", "Open", "Don't open")
 }
+
+// Notify shows a notification, which needs no answer.
+func Notify(ctx context.Context, title, msg string) {
+	const script = `on run argv
+	display notification (item 2 of argv) with title "contain" subtitle (item 1 of argv)
+end run`
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script, title, msg).Run()
+}

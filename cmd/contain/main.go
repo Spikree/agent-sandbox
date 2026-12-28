@@ -368,6 +368,7 @@ func (a *app) claude(args []string) (int, error) {
 	if err := ses.start(); err != nil {
 		return 1, err
 	}
+	go a.watchSettings(ctx)
 	code, err := term.Run(c, master, slave)
 	ses.close()
 

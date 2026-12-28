@@ -121,7 +121,8 @@ docker = true
 ```
 
 It can hold everything the `[projects."..."]` block below can. The agent can read
-the file but not change it.
+the file but not change it. contain reads it at the start. If you change it while an
+agent runs, a notification reminds you to restart.
 
 A project you downloaded can bring its own `contain.toml`, so contain does not
 simply trust it. Stricter settings need no approval. Settings that give the agent more
