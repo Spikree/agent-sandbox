@@ -154,9 +154,9 @@ func (p Project) Guards() []string {
 const ProjectTemplate = `# contain settings for this project. Keep this file in git: everyone who works on
 # the project with contain then gets the same settings.
 #
-# The agent can read this file but not change it. Stricter settings count at once.
-# Settings that give the agent more are listed when you start it, and count only
-# after you say yes.
+# The agent can read this file but not change it. Changes count from the next time
+# you start contain. Settings that give the agent more are listed then, and count
+# only after you say yes.
 
 # Sites this project needs.
 allow_sites = [

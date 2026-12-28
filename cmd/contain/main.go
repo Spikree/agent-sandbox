@@ -228,6 +228,7 @@ func (a *app) env(s lock.Spec, extra []string) []string {
 		"PATH=" + path, "CONTAIN_PATH=" + path, "CONTAIN_HELPER=" + proxyURL, "NO_PROXY=" + local, "no_proxy=" + local,
 		"HOME=" + s.Home, "TMPDIR=" + s.Tmp, "SHELL=/bin/zsh", "CONTAIN=1", "CONTAIN_WORK=" + a.work,
 		"HTTPS_PROXY=" + proxyURL, "https_proxy=" + proxyURL, "HTTP_PROXY=" + proxyURL, "http_proxy=" + proxyURL,
+		"TMPPREFIX=" + filepath.Join(s.Tmp, "zsh"), // or zsh empties the file in "cat > file <<END"
 		"NODE_USE_ENV_PROXY=1", "GIT_TEMPLATE_DIR=", "GIT_CONFIG_SYSTEM=" + filepath.Join(s.Home, agent.GitIdentityFile),
 	}
 	if slices.ContainsFunc(a.tools, func(t string) bool { return strings.HasSuffix(t, "/.rustup/toolchains") }) {

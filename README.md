@@ -124,7 +124,7 @@ It can hold everything the `[projects."..."]` block below can. The agent can rea
 the file but not change it.
 
 A project you downloaded can bring its own `contain.toml`, so contain does not
-simply trust it. Stricter settings count at once. Settings that give the agent more
+simply trust it. Stricter settings need no approval. Settings that give the agent more
 than your own defaults are listed when you start it, and count only after you say
 yes. It asks again if the file asks for something new, and tells you if the file
 stops protecting something it did before.

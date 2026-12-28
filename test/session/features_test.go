@@ -84,6 +84,18 @@ func want(t *testing.T, out string, parts ...string) {
 const everydayGit = `git init -q && echo a > a && git add a && git commit -qm one && git remote add origin https://github.com/x/y.git &&
 git update-ref refs/remotes/origin/main HEAD && git checkout -qb work && git branch -q --set-upstream-to=origin/main && sleep 0.3 && git status -sb && git log -1 --format='by %an <%ae>' && echo b > b && git add b && git stash -q && git stash pop -q && git commit -qm two && git rebase -q HEAD~1 && git tag v1 && git gc -q && mkdir -p sub && (cd sub && git status -s) && git -C sub log --oneline | wc -l && git reflog | grep -q two && git fsck 2>&1 | grep -vi notice; git clone -q . $TMPDIR/c$$ && (cd $TMPDIR/c$$ && git config x.y z && git log --oneline | wc -l) && echo GIT-OK`
 
+// The usual way for an agent to write a file. zsh needs a temporary file for it.
+func TestShellsCanWriteFiles(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, "")
+	for _, sh := range []string{"zsh", "bash", "sh"} {
+		p.outside("echo old > a; printf 'cat > a <<END\nnew\nEND\n' > script")
+		if out := p.agent("/bin/" + sh + " script"); p.read("a") != "new\n" {
+			t.Errorf("%s: %q %s", sh, p.read("a"), out)
+		}
+	}
+}
+
 func TestEverydayGitWorks(t *testing.T) {
 	t.Parallel()
 	p := newProject(t, "")
