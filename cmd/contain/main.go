@@ -312,6 +312,12 @@ func (a *app) claude(args []string) (int, error) {
 	}
 	defer ses.close()
 	s.Marker, s.Writable = ses.marker, ses.writable
+	if s.Names, err = s.OtherNames(); err != nil {
+		return 1, err
+	}
+	for _, f := range s.Names.Lost {
+		say("WARNING: %q has a second name, maybe in a folder that contain cannot open. The agent may be able to use the file through that.", strings.TrimPrefix(f, a.work+"/"))
+	}
 	if err := a.dockerConfig(s, ses.home); err != nil {
 		return 1, err
 	}

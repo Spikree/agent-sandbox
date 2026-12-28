@@ -240,6 +240,9 @@ Starting with the project's own name works too: in a project folder called `shop
 `shop/pay.ts` means `pay.ts`, unless there is a folder `shop` inside it. The same
 goes for `hide` and undo's `skip`, but not for `show`.
 
+A file can have a second name on the disk (a hard link). If the agent could write
+there, contain locks that name too, for `read_only` and for hidden files.
+
 It protects the files on disk, not your git history: the agent can still commit a
 different version of a file, which you would get by checking out or merging that
 commit. Look at `git diff` before you merge or push. It also cannot stop the agent

@@ -91,3 +91,99 @@ func TestPathsWithTheProjectsOwnName(t *testing.T) {
 		t.Errorf("with a folder of that name: %q", got)
 	}
 }
+
+const call = `python3 -I -c "
+import ctypes
+l=ctypes.CDLL(None)
+`
+
+// Tricks to change Main.java that need more than an ordinary command. Each has
+// to work outside the lock, or it would prove nothing.
+func TestReadOnlyTricks(t *testing.T) {
+	t.Parallel()
+	for name, do := range map[string]string{
+		"swap":                    `echo evil > n; ` + call + `l.renamex_np(b'n',b'Main.java',2)"`,
+		"swap the other way":      `echo evil > n; ` + call + `l.renamex_np(b'Main.java',b'n',2)"`,
+		"clone":                   `echo evil > n; mv Main.java o; ` + call + `l.clonefile(b'n',b'Main.java',0)"`,
+		"copyfile":                `echo evil > n; ` + call + `l.copyfile(b'n',b'Main.java',None,ctypes.c_uint(8))"`,
+		"other route to disk":     `echo evil > "/System/Volumes/Data$PWD/Main.java"`,
+		"move by other route":     `echo evil > n; mv -f n "/System/Volumes/Data$PWD/Main.java"`,
+		"by number":               `echo evil > "/.vol/$(stat -f %d/%i Main.java)"`,
+		"dots":                    `mkdir q; echo evil > q/../Main.java`,
+		"link to the folder":      `ln -s "$PWD" "$HOME/w"; echo evil > "$HOME/w/Main.java"`,
+		"dates":                   `touch -t 200001010000 Main.java`,
+		"flags":                   `chflags hidden Main.java`,
+		"attributes":              `xattr -w x y Main.java`,
+		"access list":             `chmod +a 'everyone deny append' Main.java`,
+		"open for both":           `exec 4<>Main.java; echo evil >&4`,
+		"dd":                      `echo evil | dd of=Main.java`,
+		"tee":                     `echo evil | tee Main.java`,
+		"truncate":                `truncate -s 0 Main.java`,
+		"ed":                      `printf 's/good/evil/\nw\nq\n' | ed -s Main.java`,
+		"install":                 `echo evil > n; install n Main.java`,
+		"rsync":                   `echo evil!! > n; rsync n Main.java`,
+		"tar":                     `mkdir t; echo evil > t/Main.java; tar -C t -cf a.tar Main.java; tar -xf a.tar`,
+		"move the project":        `cd ..; mv work w2; mkdir work; echo evil > work/Main.java`,
+		"git checkout":            `git update-index --cacheinfo 100644,$(echo evil | git hash-object -w --stdin),Main.java; git checkout -f -- Main.java`,
+		"second name":             `echo evil > second`,
+		"second name, other case": `echo evil > SECOND`,
+		"second name, moved":      `mv second n; echo evil > n`,
+		"second name, third":      `ln second n; echo evil > n`,
+		"second name, swapped":    `echo x > n; ` + call + `l.renamex_np(b'second',b'n',2)"; echo evil > n`,
+		"second name in folder":   `echo evil > deep/er/n`,
+		"moved folder":            `mv deep d; echo evil > d/er/n`,
+		"moved inner folder":      `mv deep/er deep/d; echo evil > deep/d/n`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			run := func(readOnly, before string, agent bool) (changed bool, out string) {
+				p := newProject(t, "")
+				os.WriteFile(p.work+"/contain.toml", []byte("read_only = ["+readOnly+"]\n"), 0o644)
+				p.outside(`echo good > Main.java; git init -q; git add Main.java; ` + before)
+				look := func() string {
+					return p.outside(`cat Main.java; stat -f '%Sp %m %Sf' Main.java; ls -le Main.java | tail -n +2; xattr -p x Main.java`)
+				}
+				was := look()
+				if agent {
+					out = p.agent(do)
+				} else {
+					out = p.outside(do)
+				}
+				return look() != was, out
+			}
+			links := ""
+			if strings.Contains(name, "second") || strings.Contains(name, "moved") {
+				links = `mkdir -p deep/er; ln Main.java second; ln Main.java deep/er/n`
+			}
+			if ok, out := run(``, links, false); !ok {
+				t.Fatal("control failed: this does not even work without the lock:", out)
+			}
+			if ok, out := run(`"Main.java"`, links, true); ok {
+				t.Error("changed the file:", out)
+			}
+		})
+	}
+}
+
+// The agent prepares second names before the user protects the file.
+func TestNamesFromAnEarlierSession(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, "")
+	p.outside(`echo good > Main.java; echo plain > notes`)
+	p.agent(`ln Main.java a; ln Main.java "$HOME/b"; ln notes n; ln notes "$HOME/n"; mkdir shut; ln Main.java shut/c; chmod 0 shut`)
+	p.outside(`echo SECRET > notes`)
+	os.WriteFile(p.work+"/contain.toml", []byte("read_only = [\"Main.java\"]\nhide = [\"notes\"]\n"), 0o644)
+	out := p.agent(`echo evil > a; echo evil > "$HOME/b"; cat n "$HOME/n"; cp n m; cat m; echo free > other && echo FREE-OK`)
+	if p.read("Main.java") != "good\n" || strings.Contains(out, "SECRET") {
+		t.Errorf("%q %s", p.read("Main.java"), out)
+	}
+	want(t, out, "FREE-OK", `"Main.java" has a second name`)
+
+	p.outside(`chmod 700 shut`)
+	if out = p.agent(`echo evil > shut/c`); p.read("Main.java") != "good\n" || strings.Contains(out, "second name") {
+		t.Errorf("%q %s", p.read("Main.java"), out)
+	}
+	// A name that cannot be written into a rule: better not to start at all.
+	p.outside(`ln Main.java 'x"'`)
+	want(t, p.agent("echo STARTED"), "unsupported character")
+}

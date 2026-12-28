@@ -39,6 +39,7 @@ type Spec struct {
 	Sockets    []string // the user's Docker, if they opened it to the agent
 	Shared     []string // folders shared with other programs: read and write
 	Writable   []string // single files that may be changed although Protect covers them
+	Names      Names    // other names of the files that Hide and Protect cover
 }
 
 // Programs and libraries that come with macOS or Homebrew. Deliberately not
@@ -99,7 +100,7 @@ func q(s string) string { return `"` + s + `"` } // inputs are validated in chec
 
 func check(s Spec) error {
 	paths := append([]string{s.Workdir, s.Home, s.Tmp}, s.Programs...)
-	paths = slices.Concat(paths, s.ReadOnly, s.Shared, s.Writable, s.Sockets)
+	paths = slices.Concat(paths, s.ReadOnly, s.Shared, s.Writable, s.Sockets, s.Names.Protected, s.Names.Hidden)
 	if s.TTY != "" {
 		paths = append(paths, s.TTY)
 	}
@@ -304,6 +305,19 @@ func Profile(s Spec) (string, error) {
 	if slices.Contains(s.Protect, "**/.git/config") {
 		w(";; Any folder with a file called HEAD can pass for a git repository with settings of its own.")
 		w("(deny file-write* (require-all (subpath %s) (regex #\"/[hH][eE][aA][dD]$\") (require-not (regex #\"/\\.[gG][iI][tT]/\"))))", q(s.Workdir))
+	}
+
+	if names := s.Names; len(names.Protected)+len(names.Hidden) > 0 {
+		w("\n;; Other names of the files above.")
+		for _, p := range names.Hidden {
+			w("(deny file-read-data file-read-xattr file-write* process-exec* (literal %s))", q(p))
+		}
+		for _, p := range names.Protected {
+			w("(deny file-write* (literal %s))", q(p))
+		}
+		for _, p := range slices.Concat(names.Hidden, names.Protected) {
+			w("(deny file-write-unlink\n  %s)", list("literal", ancestors(p)))
+		}
 	}
 
 	if len(s.Writable) > 0 {
