@@ -187,3 +187,17 @@ func TestNamesFromAnEarlierSession(t *testing.T) {
 	p.outside(`ln Main.java 'x"'`)
 	want(t, p.agent("echo STARTED"), "unsupported character")
 }
+
+// The comments in contain.toml promise this.
+func TestNameAnywhereOrOnlyHere(t *testing.T) {
+	t.Parallel()
+	for setting, below := range map[string]string{"Main.java": "", "/Main.java": "new\n"} {
+		p := newProject(t, "")
+		p.outside("echo good > Main.java")
+		os.WriteFile(p.work+"/contain.toml", []byte("read_only = [\""+setting+"\"]\n"), 0o644)
+		p.agent("mkdir sub; echo evil > Main.java; echo new > sub/Main.java")
+		if a, b := p.read("Main.java"), p.read("sub/Main.java"); a != "good\n" || b != below {
+			t.Errorf("%q: %q %q", setting, a, b)
+		}
+	}
+}

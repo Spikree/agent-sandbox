@@ -163,13 +163,16 @@ allow_sites = [
   # "registry.npmjs.org",
 ]
 
-# Files the agent may read but never change: a name anywhere, a path or folder
-# from here, or an ending such as "*.sql".
+# Files the agent may read but never change: a name, a path or folder from here,
+# or an ending such as "*.sql".
+#   "Main.java"    every Main.java, in all folders. The agent cannot create one either
+#   "/Main.java"   only the one in this folder
 read_only = [
   # "src/billing.ts",
 ]
 
-# More files the agent must not read. .env, keys and the like are hidden already.
+# More files the agent must not read, written the same way. .env, keys and the like
+# are hidden already.
 hide = []
 
 # unknown_sites = "block"         # "ask" (default), "block" or "allow" for all other sites

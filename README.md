@@ -242,6 +242,9 @@ skip = ["node_modules", "data"]   # replaces the usual list
 the project, a path counts from the project folder, and a folder covers all it
 holds. The agent can still read these files.
 
+So `"Main.java"` covers every `Main.java`, and the agent cannot create one in a new
+folder either. `"/Main.java"` covers only the one in the project folder itself.
+
 Starting with the project's own name works too: in a project folder called `shop`,
 `shop/pay.ts` means `pay.ts`, unless there is a folder `shop` inside it. The same
 goes for `hide` and undo's `skip`, but not for `show`.
