@@ -103,6 +103,9 @@ func WriteTools(h *os.Root) error {
 	if err := writeProgram(h, BinDir+"/brew", brew); err != nil {
 		return err
 	}
+	if err := writeProgram(h, BinDir+"/git", gitShim); err != nil {
+		return err
+	}
 	// Login shells reorder PATH; put it back.
 	for _, f := range []string{".zprofile", ".bash_profile"} {
 		if err := writeOnce(h, f, "export PATH=\"$CONTAIN_PATH\"\n"); err != nil {
@@ -126,9 +129,9 @@ func writeOnce(h *os.Root, name, text string) error {
 	return writeAtomic(h, name, []byte(text), time.Time{})
 }
 
-// WriteGitShim adds a git command that works on a copy of the project's git
-// settings.
-func WriteGitShim(h *os.Root, config []byte) error {
+// WriteGitCopy makes the git command in BinDir work on a copy of the project's
+// git settings, in sessions with CONTAIN_GIT. In others it is the normal git.
+func WriteGitCopy(h *os.Root, config []byte) error {
 	if err := RemoveGitCopy(h); err != nil {
 		return err
 	}
@@ -137,10 +140,7 @@ func WriteGitShim(h *os.Root, config []byte) error {
 			return err
 		}
 	}
-	if err := writeAtomic(h, GitCopy, config, time.Time{}); err != nil {
-		return err
-	}
-	return writeProgram(h, BinDir+"/git", gitShim)
+	return writeAtomic(h, GitCopy, config, time.Time{})
 }
 
 func RemoveGitCopy(h *os.Root) error { return h.RemoveAll(gitCopy) }

@@ -27,7 +27,7 @@ func (a *app) historyDir() string { return a.state("undo") }
 // scan lists the project's files as undo sees them. Hidden files are left out:
 // the agent cannot change them, and they hold passwords.
 func (a *app) scan(ask bool) (history.Scan, error) {
-	skip, err1 := lock.Matcher(a.work, append(slices.Clone(a.eff.Undo.Skip), "/"+config.ProjectFile))
+	skip, err1 := lock.Matcher(a.work, append(slices.Clone(a.eff.Undo.Skip), "/"+config.ProjectFile, "/"+config.LogFile))
 	hide, err2 := lock.Matcher(a.work, a.eff.Hide)
 	show, err3 := lock.Matcher(a.work, a.eff.Show)
 	if err := errors.Join(err1, err2, err3); err != nil {

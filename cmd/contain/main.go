@@ -181,7 +181,7 @@ func newApp(session bool) (*app, error) {
 		}
 	}
 	if session {
-		messageLog = a.logPath()
+		messageLog, messageFile = a.logPath(), filepath.Join(a.work, config.LogFile)
 	}
 	if made, err := config.Create(a.path("config.toml")); err != nil {
 		return nil, err
@@ -206,7 +206,7 @@ func (a *app) spec(programs string, proxyPort int, tty string) (lock.Spec, error
 	s := lock.Spec{
 		Workdir: a.work, Home: a.path("projects", a.id, "home"), Tmp: a.path("projects", a.id, "tmp"),
 		Programs: append([]string{programs}, a.tools...), ReadOnly: a.eff.ReadOnlyFolders, Shared: a.shared(),
-		Hide: a.eff.Hide, Show: a.eff.Show, Protect: slices.Concat(a.eff.Protect, a.eff.ReadOnly, []string{config.ProjectFile}),
+		Hide: a.eff.Hide, Show: a.eff.Show, Protect: slices.Concat(a.eff.Protect, a.eff.ReadOnly, []string{config.ProjectFile, "/" + config.LogFile}),
 		ProxyPort: proxyPort, LocalPorts: a.eff.LocalPorts, TTY: tty, Servers: a.eff.On.LocalServers,
 	}
 	if s.Servers {
@@ -367,7 +367,11 @@ func (a *app) claude(args []string) (int, error) {
 	if a.eff.UnknownSites == "allow" {
 		say("WARNING: every site is allowed. Claude could send this project anywhere.")
 	}
-	c := lock.Command(profile, a.env(s, agent.ClaudeEnv(s.Tmp)), append([]string{bin}, args...))
+	env := a.env(s, agent.ClaudeEnv(s.Tmp))
+	if ses.git != nil { // not in a second session in the same folder
+		env = append(env, "CONTAIN_GIT=1")
+	}
+	c := lock.Command(profile, env, append([]string{bin}, args...))
 	c.Dir = a.work
 	protected, err := lock.Matcher(a.work, a.eff.Protect)
 	if err != nil {

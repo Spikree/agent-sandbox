@@ -132,7 +132,7 @@ docker = true
 It can hold everything the `[projects."..."]` block below can. The agent can read
 the file but not change it. contain reads it at the start. If you change it while an
 agent runs, a notification reminds you to restart. If you miss it, it is also in
-`contain log`, like everything else contain tells you during a session.
+[`contain.log`](#messages).
 
 A project you downloaded can bring its own `contain.toml`, so contain does not
 simply trust it. Stricter settings need no approval. Settings that give the agent more
@@ -207,6 +207,19 @@ one project.
   your saved registry logins.
 
 Pushes and installs are listed in `contain log`.
+
+### Messages
+
+`contain.log` in the project holds what contain told you during its sessions, such as
+warnings, what changed, and notifications you may have missed. `contain log` shows the
+same together with every connection, from a copy outside the project.
+
+The agent cannot change `contain.log`, and cannot read it unless you run
+`contain show contain.log`. Git leaves it out in this copy of the repository
+(`.git/info/exclude`), once the agent has used git there. Commands inside the lock that
+read every file, like `cp -r`, `npm pack` or `docker build`, report an error for it.
+Outside the lock such commands include it, with the path of your project in it. If you
+publish the project, add `contain.log` to `.gitignore` and `.dockerignore`.
 
 ### Undo
 

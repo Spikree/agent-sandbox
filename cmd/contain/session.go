@@ -152,7 +152,7 @@ func (s *session) prepareGit() error {
 	}}
 	b, err := g.Load()
 	if err == nil {
-		err = agent.WriteGitShim(s.home, b)
+		err = agent.WriteGitCopy(s.home, b)
 	}
 	if err != nil {
 		root.Close()

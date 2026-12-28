@@ -16,7 +16,7 @@ import (
 func (p *project) files() map[string]string {
 	m := map[string]string{}
 	filepath.WalkDir(p.work, func(f string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && d.Name() != "contain.toml" {
+		if err == nil && !d.IsDir() && d.Name() != "contain.toml" && d.Name() != "contain.log" {
 			b, _ := os.ReadFile(f)
 			m[strings.TrimPrefix(f, p.work+"/")] = string(b)
 		}

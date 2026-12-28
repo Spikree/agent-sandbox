@@ -19,6 +19,11 @@ import (
 // has said yes to that very setting. See Limit.
 const ProjectFile = "contain.toml"
 
+// LogFile is where contain writes its messages for the user, also in the project
+// folder. It is hidden from the agent unless the user shows it, and the agent can
+// never change it.
+const LogFile = "contain.log"
+
 // unknown stops contain: the setting may be a protection that the user counts on.
 func unknown(path string, u toml.Key) error {
 	return fmt.Errorf("%s: unknown setting %q. Check the spelling, or update contain", path, u.String())

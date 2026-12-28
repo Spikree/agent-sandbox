@@ -6,7 +6,13 @@
 for real in /opt/homebrew/bin/git /usr/local/bin/git /usr/bin/git; do [ -x "$real" ] && break; done
 W=$CONTAIN_WORK
 G=$HOME/.contain-git/.git
-[ -n "$W" ] && [ -z "$GIT_DIR" ] && [ -f "$G/config" ] || exec "$real" "$@"
+
+# contain.log cannot be read here, so "git add ." would fail on it.
+if [ -n "$W" ] && [ -d "$W/.git/info" ] && ! grep -qx /contain.log "$W/.git/info/exclude" 2>/dev/null; then
+  printf '\n# written by contain\n/contain.log\n' 2>/dev/null >> "$W/.git/info/exclude"
+fi
+
+[ -n "$W" ] && [ -n "$CONTAIN_GIT" ] && [ -z "$GIT_DIR" ] && [ -f "$G/config" ] || exec "$real" "$@"
 
 # Find the command and the folder it applies to.
 dir=$PWD want= cmd=

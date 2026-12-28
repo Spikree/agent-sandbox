@@ -427,7 +427,7 @@ func validUnknown(s string) bool { return s == "ask" || s == "block" || s == "al
 // For merges the general settings, the project's settings and saved approvals.
 // Project keys are compared by canonical path through canon.
 func (c Config) For(workdir string, saved Saved, canon func(string) (string, error)) Effective {
-	e := Effective{UnknownSites: c.UnknownSites, Hide: c.Files.Hide, Show: slices.Concat(c.Files.Show, saved.Show), LocalPorts: slices.Clone(saved.Ports), Protect: c.Files.Protect, ReadOnly: c.Files.ReadOnly, PassEnv: c.PassEnv}
+	e := Effective{UnknownSites: c.UnknownSites, Hide: slices.Concat(c.Files.Hide, []string{"/" + LogFile}), Show: slices.Concat(c.Files.Show, saved.Show), LocalPorts: slices.Clone(saved.Ports), Protect: c.Files.Protect, ReadOnly: c.Files.ReadOnly, PassEnv: c.PassEnv}
 	e.On = c.Features.over(On{true, true, true, true, true, true, true})
 	e.Risks, e.Repos = c.Risky.over(Risks{GitPush: "off", BrewInstall: "off"}), saved.Repos
 	e.Undo = c.Undo.over(Saves{Enabled: true, Keep: 10, Skip: DefaultSkip, MaxFile: 50e6})
