@@ -41,6 +41,11 @@ Please read this part.
   Google Drive on claude.ai, the agent can use them. contain only guards this Mac.
 - **Hiding goes by file name.** A password in `config.json`, or in the git
   history, is not hidden.
+- **The agent can change capitals in a file name,** such as `Pay.java` to `pay.java`,
+  even if the file is hidden or read-only. macOS does not ask the lock about that. The
+  agent still cannot read or change such a file, or give it a really different name.
+  Marking the files as locked in macOS might stop it, but then you could not edit them
+  either while an agent runs, and they could stay locked after a crash.
 - **Code the agent writes is not locked when you run it.** If you run its
   `package.json` scripts, Makefile or tests in a normal terminal, they can do
   anything you can. Review changes first, especially small ones in odd places.
