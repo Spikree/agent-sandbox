@@ -234,7 +234,7 @@ func (s *session) close() {
 	if len(s.undone) > 0 {
 		say("WARNING: undid %d changes that could have run programs outside the lock:", len(s.undone))
 		for _, u := range s.undone[:min(len(s.undone), 5)] {
-			fmt.Fprintln(os.Stderr, "   ", u)
+			item("%s", u)
 		}
 	}
 	if s.git != nil {
@@ -245,13 +245,13 @@ func (s *session) close() {
 		if len(s.refused) > 0 {
 			say("kept these git settings out of the project, because they could run programs or redirect your code:")
 			for _, l := range s.refused {
-				fmt.Fprintf(os.Stderr, "    %.200q\n", l)
+				item("%.200q", l)
 			}
 		}
 		if added := s.git.Added(); len(added) > 0 {
 			say("new git settings in this project:")
 			for _, l := range added {
-				fmt.Fprintln(os.Stderr, "   ", l)
+				item("%s", l)
 			}
 		}
 	}

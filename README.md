@@ -95,7 +95,7 @@ contain undo src/app.js   put back one file or folder
 contain undo 3            go back to before session 3
 contain redo              take back the last undo
 contain history           list the saved sessions
-contain log               show the connections made from this folder
+contain log               show contain's messages and the connections made from this folder
 contain config            open the settings file
 ```
 
@@ -131,7 +131,8 @@ docker = true
 
 It can hold everything the `[projects."..."]` block below can. The agent can read
 the file but not change it. contain reads it at the start. If you change it while an
-agent runs, a notification reminds you to restart.
+agent runs, a notification reminds you to restart. If you miss it, it is also in
+`contain log`, like everything else contain tells you during a session.
 
 A project you downloaded can bring its own `contain.toml`, so contain does not
 simply trust it. Stricter settings need no approval. Settings that give the agent more

@@ -19,6 +19,7 @@ func (a *app) watchSettings(ctx context.Context) {
 		if broken {
 			msg = "There is a mistake in it. contain will not start in " + filepath.Base(a.work) + " until it is fixed."
 		}
+		note("%s changed. %s", config.ProjectFile, msg) // a notification is soon gone
 		ask.Notify(ctx, config.ProjectFile+" changed", msg)
 	})
 }

@@ -3,9 +3,7 @@
 package main
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -47,7 +45,7 @@ const usage = `contain runs an AI coding agent so it can only reach the folder y
   contain undo <number>     go back to before that session
   contain redo              take back the last undo
   contain history           list the saved sessions
-  contain log               show the connections made from this folder
+  contain log               show contain's messages and the connections made from this folder
   contain config            open the settings file
   contain version
 `
@@ -67,7 +65,16 @@ type app struct {
 func (a *app) path(p ...string) string { return filepath.Join(append([]string{a.data}, p...)...) }
 func (a *app) logPath() string         { return a.path("logs", a.id+".jsonl") }
 
-func say(f string, v ...any) { fmt.Fprintf(os.Stderr, "contain: "+f+"\n", v...) }
+func say(f string, v ...any) {
+	fmt.Fprintf(os.Stderr, "contain: "+f+"\n", v...)
+	note(f, v...)
+}
+
+// item is a line of a list under a message.
+func item(f string, v ...any) {
+	fmt.Fprintf(os.Stderr, "    "+f+"\n", v...)
+	note("    "+f, v...)
+}
 
 func main() {
 	code, err := run(os.Args[1:])
@@ -100,7 +107,7 @@ func run(args []string) (int, error) {
 	default:
 		return 2, fmt.Errorf("unknown command %q. Run \"contain help\"", args[0])
 	}
-	a, err := newApp()
+	a, err := newApp(args[0] == "claude")
 	if err != nil {
 		return 1, err
 	}
@@ -154,7 +161,7 @@ func dataDir() (home, data string, err error) {
 	return home, data, folder.EnsureRealDir(data)
 }
 
-func newApp() (*app, error) {
+func newApp(session bool) (*app, error) {
 	home, data, err := dataDir()
 	if err != nil {
 		return nil, err
@@ -172,6 +179,9 @@ func newApp() (*app, error) {
 		if err := folder.EnsureRealDir(d); err != nil {
 			return nil, err
 		}
+	}
+	if session {
+		messageLog = a.logPath()
 	}
 	if made, err := config.Create(a.path("config.toml")); err != nil {
 		return nil, err
@@ -440,10 +450,10 @@ func (a *app) gitVersions(s lock.Spec, profile string) (func(), error) {
 			say("NOTE: git now holds another version of these protected files:")
 			for i, f := range found {
 				if i == 20 {
-					fmt.Fprintf(os.Stderr, "    and %d more\n", len(found)-i)
+					item("and %d more", len(found)-i)
 					break
 				}
-				fmt.Fprintf(os.Stderr, "    %s\n", f)
+				item("%s", f)
 			}
 		}
 		if err := errors.Join(err1, err2, err3); err != nil {
@@ -459,10 +469,10 @@ func (a *app) list(paths []string, title string) {
 	say("%s", title)
 	for i, p := range paths {
 		if i == 20 {
-			fmt.Fprintf(os.Stderr, "    and %d more\n", len(paths)-i)
+			item("and %d more", len(paths)-i)
 			break
 		}
-		fmt.Fprintf(os.Stderr, "    %q\n", strings.TrimPrefix(p, a.work+"/"))
+		item("%q", strings.TrimPrefix(p, a.work+"/"))
 	}
 }
 
@@ -650,32 +660,6 @@ sees your messages and whatever the agent reads.
 		onOff(a.eff.Undo.Enabled, fmt.Sprintf("on, for the last %d sessions", a.eff.Undo.Keep)),
 		list(a.eff.Hide), list(a.eff.Show), list(a.eff.Protect), list(a.eff.ReadOnly))
 	return nil
-}
-
-func (a *app) showLog() error {
-	f, err := os.Open(a.logPath())
-	if errors.Is(err, os.ErrNotExist) {
-		fmt.Println("No connections yet from this folder.")
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		var e proxy.Entry
-		if json.Unmarshal(sc.Bytes(), &e) != nil {
-			continue
-		}
-		verdict := "BLOCKED"
-		if e.Allowed {
-			verdict = "allowed"
-		}
-		// The address comes from the agent; %q keeps it from controlling the terminal.
-		fmt.Printf("%s  %s  %s  (%s)\n", e.Time.Local().Format("2006-01-02 15:04:05"), verdict, strings.Trim(fmt.Sprintf("%q", e.Site), `"`), e.Reason)
-	}
-	return sc.Err()
 }
 
 func openConfig() error {
