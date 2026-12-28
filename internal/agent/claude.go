@@ -14,8 +14,9 @@ import (
 	"contain/internal/folder"
 )
 
-// Sites Claude Code cannot work without: the model, and renewing the login.
-var ClaudeSites = []string{"api.anthropic.com:443", "platform.claude.com:443"}
+// Sites Claude Code uses at every start: the model, renewing the login, version
+// checks and plugins, and the connectors of the user's claude.ai account.
+var ClaudeSites = []string{"api.anthropic.com:443", "platform.claude.com:443", "downloads.claude.ai:443", "mcp-proxy.anthropic.com:443"}
 
 // Claude finds the installed program and the folder it needs to read.
 func Claude() (bin, programs string, err error) {

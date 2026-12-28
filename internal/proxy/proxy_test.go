@@ -75,6 +75,23 @@ func TestApprovedSiteWorksAndIsLogged(t *testing.T) {
 	}
 }
 
+// An agent that gives up while the pop-up is open must not look like a problem
+// with the site.
+func TestGivingUpIsLoggedAsSuch(t *testing.T) {
+	var log bytes.Buffer
+	ctx, giveUp := context.WithCancel(context.Background())
+	px := &Proxy{Log: &log, Policy: &Policy{Unknown: "ask", Ask: func(context.Context, string, bool) ask.Answer {
+		giveUp()
+		return ask.Once
+	}}}
+	if _, err := px.Connect(ctx, "example.com:443"); err == nil {
+		t.Fatal("connected")
+	}
+	if !strings.Contains(log.String(), "stopped waiting") {
+		t.Error(log.String())
+	}
+}
+
 func TestThisMacIsNeverReachable(t *testing.T) {
 	site := echo(t)
 	_, port, _ := net.SplitHostPort(site)

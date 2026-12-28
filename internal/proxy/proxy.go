@@ -217,6 +217,9 @@ func (p *Proxy) Connect(ctx context.Context, site string) (net.Conn, error) {
 	}
 	c, err := p.dial(ctx, site)
 	if err != nil {
+		if ctx.Err() != nil {
+			err = errors.New("the agent stopped waiting for the answer")
+		}
 		p.record(site, false, err.Error())
 		return nil, err
 	}

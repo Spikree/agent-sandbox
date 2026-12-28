@@ -37,6 +37,8 @@ Please read this part.
 - **Everything in the folder can leave your Mac.** The agent's maker receives your
   messages and whatever the agent reads. Any site you approve can receive it too,
   and contain cannot see what is sent. To send nothing, you need a local model.
+- **Your claude.ai connectors work inside the lock.** If you connected your mail or
+  Google Drive on claude.ai, the agent can use them. contain only guards this Mac.
 - **Hiding goes by file name.** A password in `config.json`, or in the git
   history, is not hidden.
 - **Code the agent writes is not locked when you run it.** If you run its
