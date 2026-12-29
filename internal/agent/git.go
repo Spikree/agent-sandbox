@@ -171,6 +171,8 @@ Only the project folder, your home folder and $TMPDIR can be written.
   run "contain show <file>" and restart.
 - contain.toml holds this project's contain settings. You can read it, but only the
   user can change it. If the project needs another setting, suggest the lines.
+- git works in the project folder, but a new repository in a folder inside it is
+  blocked. If one is needed, ask the user to make it in a normal terminal.
 - The user may have made some files read-only. If changing one is refused, do not
   work around it. Tell the user what you wanted to change.
 `+more), time.Time{})

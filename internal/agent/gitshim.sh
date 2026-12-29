@@ -15,18 +15,26 @@ fi
 [ -n "$W" ] && [ -n "$CONTAIN_GIT" ] && [ -z "$GIT_DIR" ] && [ -f "$G/config" ] || exec "$real" "$@"
 
 # Find the command and the folder it applies to.
-dir=$PWD want= cmd=
+dir=$PWD want= cmd= new_in=.
 for a in "$@"; do
   case "$want" in
     C) dir=$(cd "$dir" 2>/dev/null && cd "$a" 2>/dev/null && pwd -P); want=; continue ;;
     skip) want=; continue ;;
   esac
+  if [ -n "$cmd" ]; then # git init [options] [folder]
+    case "$a" in
+      -b | --initial-branch | --template | --separate-git-dir | --object-format | --ref-format) want=skip ;;
+      -*) ;;
+      *) new_in=$a ;;
+    esac
+    continue
+  fi
   case "$a" in
     -C) want=C ;;
     -c | --namespace | --exec-path | --config-env) want=skip ;;
     --git-dir* | --work-tree* | --bare) exec "$real" "$@" ;;
     -*) ;;
-    *) cmd=$a; break ;;
+    *) cmd=$a; [ "$cmd" = init ] || break ;;
   esac
 done
 
@@ -40,9 +48,7 @@ links() {
 case "$cmd" in
   clone | fsck | gc | pack-refs | prune | refs | repack) exec "$real" "$@" ;; # never change settings
   init)
-    last=; for last in "$@"; do :; done
-    [ "$(cd "$dir" 2>/dev/null && pwd -P)" = "$W" ] || exec "$real" "$@"
-    if [ -d "$last" ] && [ "$(cd "$last" && pwd -P)" != "$W" ]; then exec "$real" "$@"; fi
+    [ "$(cd "$dir" 2>/dev/null && cd "$new_in" 2>/dev/null && pwd -P)" = "$W" ] || exec "$real" "$@" # may not exist yet
     if [ ! -e "$W/.git/HEAD" ]; then
       N=$HOME/.contain-git/new; rm -rf "$N"; mkdir -p "$N"
       (cd "$HOME" && GIT_DIR=$N/.git "$real" init -q "--initial-branch=$("$real" config --get init.defaultBranch || echo main)") || exit
