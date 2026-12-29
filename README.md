@@ -69,12 +69,34 @@ Please read this part.
 
 - Docker, `git push` with your login, `brew install` and `/tmp`, unless you switch them on
   under [risky options](#risky-options)
-- Cloning a repository into the project, and git worktrees whose main repository
-  is elsewhere
+- Making or cloning a git repository in a folder inside the project. See
+  [below](#repositories-in-subfolders)
+- Git worktrees whose main repository is elsewhere
 - Your installed Chrome. It needs a macOS service that can start other apps. Playwright's own browser works
 - Go programs built with Go 1.26 or older cannot download
 
 Xcode and the iOS simulator have not been tested.
+
+### Repositories in subfolders
+
+`git init` works in the project folder itself, but `git init demo` says "Operation not
+permitted". A repository can hold programs that run when *you* use git there, outside
+the lock. If the agent needs one:
+
+- **Make it yourself (best).** Run `git init demo` in a normal terminal. The agent can
+  then add files, commit and make branches in `demo`. It cannot change the settings of
+  that repository, so run commands like `git remote add` there yourself too.
+- **For a short time, such as in a test,** the agent can make one in its own temporary
+  folder. That always works.
+- **Allow it for this project.** Put this in `contain.toml`, above the first
+  `[section]`, and start again. contain asks you to confirm it.
+
+  ```toml
+  unprotect = ["**/.git/hooks", "**/.git/config", "**/.git/config.worktree", "**/.git/commondir", "**/.git/modules"]
+  ```
+
+  This unlocks **every** repository in the project, also the main one. An agent that was
+  tricked could leave a program there that runs the next time you use git.
 
 ## Commands
 

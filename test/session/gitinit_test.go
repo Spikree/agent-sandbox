@@ -37,3 +37,31 @@ func TestGitInitWithAFolder(t *testing.T) {
 		}
 	}
 }
+
+// The ways that the README gives for a repository in a subfolder.
+func TestRepositoryInASubfolder(t *testing.T) {
+	t.Parallel()
+	const use = "cd demo && echo x > f && git add . && git commit -qm one && git checkout -qb work && git commit -qm two --allow-empty && echo COMMITTED; "
+	p := newProject(t, "")
+	p.outside("git init -q; git init -q demo")
+	out := p.agent(use + "git remote add origin https://github.com/x/y.git; echo rc $?; cd \"$TMPDIR\" && git init -q demo && " + use)
+	if want(t, out, "Operation not permitted"); strings.Count(out, "COMMITTED") != 2 || strings.Contains(out, "rc 0") {
+		t.Error(out)
+	}
+
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, setting, _ := strings.Cut(string(readme), "```toml\n  unprotect = ")
+	setting, _, ok := strings.Cut(setting, "\n")
+	if !ok {
+		t.Fatal("the README no longer has the setting")
+	}
+	p = newProject(t, "")
+	os.WriteFile(p.work+"/contain.toml", []byte("unprotect = "+setting+"\n"), 0o644)
+	want(t, p.agent("git init -q demo; echo END"), "these are left out", "Operation not permitted", "END") // nobody there to say yes
+	p.outside("rm -rf demo")
+	out = p.answer("y\n", "git init -q demo; git clone -q demo copy; "+use+"git remote add origin https://github.com/x/y.git && echo REMOTE")
+	want(t, out, "Allow all of this?", "COMMITTED", "REMOTE", "new git repositories", `"demo"`, `"copy"`)
+}
