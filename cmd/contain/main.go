@@ -62,15 +62,28 @@ type app struct {
 	tools                []string        // developer tools in the user's home folder
 }
 
-func (a *app) path(p ...string) string { return filepath.Join(append([]string{a.data}, p...)...) }
-func (a *app) logPath() string         { return a.path("logs", a.id+".jsonl") }
-
-func say(f string, v ...any) {
-	fmt.Fprintf(os.Stderr, "contain: "+f+"\n", v...)
-	note(f, v...)
+// path for contain.toml file
+func (a *app) path(names ...string) string {
+	inside := filepath.Join(names...)
+	return filepath.Join(a.data, inside)
 }
 
-// item is a line of a list under a message.
+// path for the contain.log file
+func (a *app) logPath() string {
+	return a.path("logs", a.id+".jsonl")
+}
+
+// This is to print any thing to the terminal when the app needs to and it also saves it to the note
+func say(f string, v ...any) {
+	fmt.Fprintf(os.Stderr, "contain: "+f+"\n", v...)
+	note(f, v...) // saves it to the note
+}
+
+// This is same as say function above but prints space instead of "contain"
+// used when :
+// contain: new git repositories in this project:
+//
+//	"demo"
 func item(f string, v ...any) {
 	fmt.Fprintf(os.Stderr, "    "+f+"\n", v...)
 	note("    "+f, v...)
@@ -101,7 +114,7 @@ func run(args []string) (int, error) {
 		return 0, nil
 	case "config":
 		return 0, openConfig()
-	case "init", "claude", "status", "check", "log", "allow", "disallow", "show", "hide", "port", "unport", "changes", "undo", "redo", "history":
+	case "init", "claude", "status", "check", "log", "allow", "disallow", "show", "hide", "port", "unport", "changes", "undo", "redo", "history": // known, do nothing here, carry on
 	case "codex":
 		return 1, errors.New("Codex is not supported yet, only Claude Code is")
 	default:
