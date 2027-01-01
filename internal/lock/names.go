@@ -27,15 +27,10 @@ func (s Spec) OtherNames() (Names, error) {
 	if err != nil {
 		return out, err
 	}
-	hide, err := Matcher(s.Workdir, s.Hide)
+	hidden, err := Hidden(s.Workdir, s.Hide)
 	if err != nil {
 		return out, err
 	}
-	show, err := Matcher(s.Workdir, s.Show)
-	if err != nil {
-		return out, err
-	}
-	hidden := func(p string) bool { return hide(p) && !show(p) }
 	protected := func(p string) bool { return protect(p) && !slices.Contains(s.Writable, p) }
 
 	type id struct {

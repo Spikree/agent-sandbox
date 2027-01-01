@@ -28,13 +28,12 @@ func (a *app) historyDir() string { return a.state("undo") }
 // the agent cannot change them, and they hold passwords.
 func (a *app) scan(ask bool) (history.Scan, error) {
 	skip, err1 := lock.Matcher(a.work, append(slices.Clone(a.eff.Undo.Skip), "/"+config.ProjectFile, "/"+config.LogFile))
-	hide, err2 := lock.Matcher(a.work, a.eff.Hide)
-	show, err3 := lock.Matcher(a.work, a.eff.Show)
-	if err := errors.Join(err1, err2, err3); err != nil {
+	hidden, err2 := lock.Hidden(a.work, a.eff.Hide)
+	if err := errors.Join(err1, err2); err != nil {
 		return history.Scan{}, err
 	}
 	r := history.Rules{MaxFile: a.eff.Undo.MaxFile, Leave: a.saved.NotBig, Skip: func(p string) bool {
-		return skip(p) || hide(p) && !show(p)
+		return skip(p) || hidden(p)
 	}}
 	s, err := history.Look(a.work, r)
 	if err != nil {

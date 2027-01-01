@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"contain/internal/lock"
 )
 
 func load(t *testing.T, s string) (Config, error) {
@@ -52,10 +54,10 @@ func TestProjectSettingsApplyOnlyThere(t *testing.T) {
 	}
 	same := func(s string) (string, error) { return s, nil }
 	a, b := c.For("/a", Saved{Sites: []string{"saved.com:443"}, Ports: []int{5432}}, same), c.For("/b", Saved{}, same)
-	if a.UnknownSites != "allow" || !slices.Equal(a.Sites, []string{"all.com:443", "saved.com:443", "a.com:8443"}) || slices.Contains(a.Protect, ".vscode") || !slices.Contains(a.Show, ".env.test") {
+	if a.UnknownSites != "allow" || !slices.Equal(a.Sites, []string{"all.com:443", "saved.com:443", "a.com:8443"}) || slices.Contains(a.Protect, ".vscode") || !slices.Contains(a.Hide, lock.Rule{Pattern: ".env.test", Show: true}) {
 		t.Errorf("%+v", a)
 	}
-	if b.UnknownSites != "ask" || !slices.Equal(b.Sites, []string{"all.com:443"}) || !slices.Contains(b.Protect, ".vscode") || slices.Contains(b.Show, ".env.test") {
+	if b.UnknownSites != "ask" || !slices.Equal(b.Sites, []string{"all.com:443"}) || !slices.Contains(b.Protect, ".vscode") || slices.Contains(b.Hide, lock.Rule{Pattern: ".env.test", Show: true}) {
 		t.Errorf("%+v", b)
 	}
 }

@@ -333,8 +333,10 @@ type Effective struct {
 	Repos                    []string // online repositories the agent may use with the user's login
 	UnknownSites             string
 	Sites                    []string
-	Hide, Show, Protect      []string
-	ReadOnly                 []string // files the user does not want changed
+	Protect                  []string
+	Hide                     []lock.Rule // a later one wins
+	OwnHide                  []string    // the part of it from the project's own settings
+	ReadOnly                 []string    // files the user does not want changed
 	ReadOnlyFolders, PassEnv []string
 	LocalPorts               []int
 }
@@ -427,18 +429,30 @@ func validUnknown(s string) bool { return s == "ask" || s == "block" || s == "al
 // For merges the general settings, the project's settings and saved approvals.
 // Project keys are compared by canonical path through canon.
 func (c Config) For(workdir string, saved Saved, canon func(string) (string, error)) Effective {
-	e := Effective{UnknownSites: c.UnknownSites, Hide: slices.Concat(c.Files.Hide, []string{"/" + LogFile}), Show: slices.Concat(c.Files.Show, saved.Show), LocalPorts: slices.Clone(saved.Ports), Protect: c.Files.Protect, ReadOnly: c.Files.ReadOnly, PassEnv: c.PassEnv}
+	e := Effective{UnknownSites: c.UnknownSites, LocalPorts: slices.Clone(saved.Ports), Protect: c.Files.Protect, ReadOnly: c.Files.ReadOnly, PassEnv: c.PassEnv}
 	e.On = c.Features.over(On{true, true, true, true, true, true, true})
 	e.Risks, e.Repos = c.Risky.over(Risks{GitPush: "off", BrewInstall: "off"}), saved.Repos
 	e.Undo = c.Undo.over(Saves{Enabled: true, Keep: 10, Skip: DefaultSkip, MaxFile: 50e6})
 	raw := slices.Concat(c.AllowSites, saved.Sites)
+	files := func(show bool, pats []string) {
+		for _, p := range pats {
+			e.Hide = slices.DeleteFunc(e.Hide, func(r lock.Rule) bool { return r.Pattern == p })
+			e.Hide = append(e.Hide, lock.Rule{Pattern: p, Show: show})
+		}
+	}
+	// What a project's own settings say about a file beats the general lists and
+	// the user's earlier answers, so that the project's file shows what counts.
+	files(false, slices.Concat(c.Files.Hide, []string{"/" + LogFile}, saved.Hidden))
+	files(true, slices.Concat(c.Files.Show, saved.Show))
 	apply := func(p Project) {
 		e.On, e.Risks, e.Undo = p.Features.over(e.On), p.Risky.over(e.Risks), p.Undo.over(e.Undo)
 		if p.UnknownSites != "" {
 			e.UnknownSites = p.UnknownSites
 		}
 		raw = append(raw, p.AllowSites...)
-		e.Hide, e.Show = slices.Concat(e.Hide, p.Hide), slices.Concat(e.Show, p.Show)
+		files(false, p.Hide)
+		files(true, p.Show)
+		e.OwnHide = slices.Concat(e.OwnHide, p.Hide)
 		e.ReadOnly = slices.Concat(e.ReadOnly, p.ReadOnly)
 		e.Protect = slices.DeleteFunc(slices.Clone(e.Protect), func(s string) bool { return slices.Contains(p.Unprotect, s) })
 		e.ReadOnlyFolders = append(e.ReadOnlyFolders, p.ReadOnlyFolders...)
@@ -459,6 +473,18 @@ func (c Config) For(workdir string, saved Saved, canon func(string) (string, err
 		}
 	}
 	return e
+}
+
+// HideLists returns the patterns that hide files and those that show them again.
+func (e Effective) HideLists() (hide, show []string) {
+	for _, r := range e.Hide {
+		if r.Show {
+			show = append(show, r.Pattern)
+		} else {
+			hide = append(hide, r.Pattern)
+		}
+	}
+	return hide, show
 }
 
 var hostName = regexp.MustCompile(`^(\*\.)?([a-z0-9_]([a-z0-9_-]*[a-z0-9_])?\.)*[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$`)

@@ -36,7 +36,7 @@ const usage = `contain runs an AI coding agent so it can only reach the folder y
   contain allow <site>      approve a site for this folder, e.g. registry.npmjs.org
   contain disallow <site>   take that approval back
   contain show <file>       let an agent read a hidden file here, e.g. .env
-  contain hide <file>       hide it again
+  contain hide <file>       hide a file from agents here, e.g. customers.csv
   contain port <number>     let an agent use another program on this Mac, e.g. a database
   contain unport <number>   take that back
   contain changes           list the files the last session changed
@@ -147,7 +147,7 @@ func run(args []string) (int, error) {
 	}
 	switch args[0] {
 	case "show", "hide":
-		return 0, a.showFile(args[1], args[0] == "show")
+		return 0, a.hideFile(args[1], args[0] == "show")
 	case "port", "unport":
 		return 0, a.openPort(args[1], args[0] == "port")
 	}
@@ -219,7 +219,7 @@ func (a *app) spec(programs string, proxyPort int, tty string) (lock.Spec, error
 	s := lock.Spec{
 		Workdir: a.work, Home: a.path("projects", a.id, "home"), Tmp: a.path("projects", a.id, "tmp"),
 		Programs: append([]string{programs}, a.tools...), ReadOnly: a.eff.ReadOnlyFolders, Shared: a.shared(),
-		Hide: a.eff.Hide, Show: a.eff.Show, Protect: slices.Concat(a.eff.Protect, a.eff.ReadOnly, []string{config.ProjectFile, "/" + config.LogFile}),
+		Hide: a.eff.Hide, Protect: slices.Concat(a.eff.Protect, a.eff.ReadOnly, []string{config.ProjectFile, config.TempFiles, "/" + config.LogFile}),
 		ProxyPort: proxyPort, LocalPorts: a.eff.LocalPorts, TTY: tty, Servers: a.eff.On.LocalServers,
 	}
 	if s.Servers {
@@ -560,23 +560,6 @@ func (a *app) save(site string, add bool) error {
 	return a.edit(func(s *config.Saved) { s.Sites = config.Toggle(s.Sites, site, add) })
 }
 
-func (a *app) showFile(name string, show bool) error {
-	if err := lock.CheckPattern(name); err != nil {
-		return err
-	}
-	if err := a.edit(func(s *config.Saved) {
-		s.Show, s.Hidden = config.Toggle(s.Show, name, show), config.Toggle(s.Hidden, name, !show)
-	}); err != nil {
-		return err
-	}
-	if show {
-		fmt.Printf("Agents may now read %s in %s. Restart a running agent.\n", name, a.work)
-	} else {
-		fmt.Printf("%s is no longer shown because of an earlier answer. Restart a running agent.\n", name)
-	}
-	return nil
-}
-
 func (a *app) openPort(arg string, open bool) error {
 	n, err := strconv.Atoi(arg)
 	if err != nil || n < 1 || n > 65535 || n >= lock.FirstProxyPort && n <= lock.LastProxyPort {
@@ -631,6 +614,7 @@ func (a *app) status() error {
 			project += ", except what still needs your yes: " + strings.Join(keys, ", ")
 		}
 	}
+	hide, show := a.eff.HideLists()
 	fmt.Printf(`Folder:  %s
 Project settings:  %s
 
@@ -675,7 +659,7 @@ sees your messages and whatever the agent reads.
 		onOff(a.eff.On.GoDownloads, "on"), onOff(a.eff.On.HomeTools, "on"), onOff(a.eff.On.HomeNetwork, "ask first"),
 		a.eff.Risks.GitPush, a.eff.Risks.BrewInstall, onOff(a.eff.Risks.SharedTmp, "ON"), onOff(a.eff.Risks.Docker, "ON - the agent can reach every file through it"),
 		onOff(a.eff.Undo.Enabled, fmt.Sprintf("on, for the last %d sessions", a.eff.Undo.Keep)),
-		list(a.eff.Hide), list(a.eff.Show), list(a.eff.Protect), list(a.eff.ReadOnly))
+		list(hide), list(show), list(a.eff.Protect), list(a.eff.ReadOnly))
 	return nil
 }
 

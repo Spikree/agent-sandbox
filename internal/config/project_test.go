@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"contain/internal/lock"
 )
 
 func project(t *testing.T, text string) (*Project, error) {
@@ -46,12 +48,13 @@ home_network = true
 	no, asks := p.Limit(base, func(string) bool { return false })
 	c.File = &no
 	got := c.For("/p", Saved{}, same)
-	if !slices.Equal(got.ReadOnly, []string{"a.ts"}) || !slices.Contains(got.Hide, "b.csv") {
+	if !slices.Equal(got.ReadOnly, []string{"a.ts"}) || !slices.Contains(got.Hide, lock.Rule{Pattern: "b.csv"}) {
 		t.Error("stricter settings were lost")
 	}
-	got.ReadOnly, got.Hide = base.ReadOnly, base.Hide
+	got.ReadOnly = base.ReadOnly
+	got.Hide = slices.DeleteFunc(got.Hide, func(r lock.Rule) bool { return r.Pattern == "b.csv" })
 	if got.Risks != base.Risks || got.On != base.On || got.UnknownSites != base.UnknownSites || len(got.Sites)+len(got.PassEnv)+len(got.LocalPorts)+len(got.ReadOnlyFolders) > 0 ||
-		!slices.Equal(got.Show, base.Show) || !slices.Equal(got.Protect, base.Protect) {
+		!slices.Equal(got.Hide, base.Hide) || !slices.Equal(got.Protect, base.Protect) {
 		t.Errorf("loosened without a yes: %+v", got)
 	}
 	if len(asks) != 14 {

@@ -101,3 +101,42 @@ func Matcher(workdir string, patterns []string) (func(string) bool, error) {
 		return false
 	}, nil
 }
+
+// Rule hides files from the agent, or shows them again. In a list of them, the
+// last one that covers a file decides.
+type Rule struct {
+	Pattern string
+	Show    bool
+}
+
+// Decider answers which rule decides about a path, if any.
+func Decider(workdir string, rules []Rule) (func(string) (Rule, bool), error) {
+	var covers []func(string) bool
+	for _, r := range rules {
+		m, err := Matcher(workdir, []string{r.Pattern})
+		if err != nil {
+			return nil, err
+		}
+		covers = append(covers, m)
+	}
+	return func(f string) (Rule, bool) {
+		for i := len(rules) - 1; i >= 0; i-- {
+			if covers[i](f) {
+				return rules[i], true
+			}
+		}
+		return Rule{}, false
+	}, nil
+}
+
+// Hidden answers, outside the lock, whether the agent cannot read a path.
+func Hidden(workdir string, rules []Rule) (func(string) bool, error) {
+	decide, err := Decider(workdir, rules)
+	if err != nil {
+		return nil, err
+	}
+	return func(f string) bool {
+		r, ok := decide(f)
+		return ok && !r.Show
+	}, nil
+}

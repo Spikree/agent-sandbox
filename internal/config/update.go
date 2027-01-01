@@ -182,23 +182,45 @@ func extend(text, template string) (out, added string) {
 	return out, strings.TrimPrefix(added, "\n")
 }
 
+func readProject(path string) (string, os.FileMode, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return "", 0, err
+	}
+	b, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	return string(b), st.Mode().Perm(), err
+}
+
+// TempFiles covers the new file before it takes the place of the old one. An
+// agent may be running, so the lock has to protect it.
+const TempFiles = "/." + ProjectFile + "-*"
+
+// replaceProject writes text if the file still holds old.
+func replaceProject(path, old, text string, mode os.FileMode) error {
+	if again, _, err := readProject(path); err != nil || again != old {
+		return errors.Join(err, fmt.Errorf("%s was changed in the meantime", path))
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), strings.TrimPrefix(TempFiles, "/"))
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name()) // is gone if all went well
+	_, err = f.WriteString(text)
+	if err := errors.Join(err, f.Chmod(mode), f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}
+
 // Update works out what is new for a project's file. write adds it.
 func Update(work string) (added string, write func() error, err error) {
 	path := filepath.Join(work, ProjectFile)
-	read := func() (string, os.FileInfo, error) {
-		f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-		if err != nil {
-			return "", nil, err
-		}
-		defer f.Close()
-		st, err := f.Stat()
-		if err != nil {
-			return "", nil, err
-		}
-		b, err := io.ReadAll(io.LimitReader(f, 1<<20))
-		return string(b), st, err
-	}
-	old, st, err := read()
+	old, mode, err := readProject(path)
 	if err != nil {
 		return "", nil, err
 	}
@@ -211,19 +233,5 @@ func Update(work string) (added string, write func() error, err error) {
 	if err := errors.Join(err1, err2); err != nil || !reflect.DeepEqual(was, now) {
 		return "", nil, fmt.Errorf("%s is written in a way that contain cannot add to. Nothing was changed", path)
 	}
-	return added, func() error {
-		if again, _, err := read(); err != nil || again != old {
-			return errors.Join(err, fmt.Errorf("%s was changed in the meantime, so nothing was added", path))
-		}
-		f, err := os.CreateTemp(work, "."+ProjectFile+"-*")
-		if err != nil {
-			return err
-		}
-		defer os.Remove(f.Name()) // is gone if all went well
-		_, err = f.WriteString(text)
-		if err := errors.Join(err, f.Chmod(st.Mode().Perm()), f.Sync(), f.Close()); err != nil {
-			return err
-		}
-		return os.Rename(f.Name(), path)
-	}, nil
+	return added, func() error { return replaceProject(path, old, text, mode) }, nil
 }

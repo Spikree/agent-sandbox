@@ -108,7 +108,7 @@ contain check             test the lock without starting an agent
 contain allow <site>      approve a site for this folder
 contain disallow <site>   take that back
 contain show <file>       let an agent read a hidden file here, e.g. .env
-contain hide <file>       hide it again
+contain hide <file>       hide a file from agents here, e.g. customers.csv
 contain port <number>     let an agent use another program, e.g. a database
 contain unport <number>   take that back
 contain changes           list the files the last session changed
@@ -150,6 +150,11 @@ local_ports = [5432]
 [risky]
 docker = true
 ```
+
+`contain hide` and `contain show` edit this file for you, and the last one you ran
+counts. They keep your comments and layout. What `contain.toml` says about a file wins
+over the general lists and over what you answered at an earlier start. If `contain.toml`
+is in git, others can see the names of the files you hide, but not what is in them.
 
 It can hold everything the `[projects."..."]` block below can. The agent can read
 the file but not change it. contain reads it at the start. If you change it while an

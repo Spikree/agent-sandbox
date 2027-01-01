@@ -27,8 +27,7 @@ type Spec struct {
 	Tmp        string   // the agent's private temp folder: read and write
 	Programs   []string // where the agent's program lives: read and run
 	ReadOnly   []string // extra folders the user shared: read
-	Hide       []string // patterns inside the writable folders that cannot be read
-	Show       []string // exceptions to Hide
+	Hide       []Rule   // what inside the writable folders cannot be read
 	Protect    []string // patterns inside Workdir that cannot be changed
 	ProxyPort  int      // the only network destination
 	LocalPorts []int    // ports of other programs on this Mac that the user opened
@@ -266,28 +265,23 @@ func Profile(s Spec) (string, error) {
 	w("(deny syscall-unix (syscall-number SYS_gethostuuid))")
 	w("(deny nvram*)")
 
-	hidden := func(verb string, pats []string) error {
-		for _, h := range pats {
-			p, err := parsePattern(h)
-			if err != nil {
-				return err
-			}
-			w("(%s file-read-data file-read-xattr file-write* process-exec* (require-all (require-any %s) (regex #\"%s\")))",
-				verb, list("subpath", slices.Concat(writable, s.Shared)), p.self(s.Workdir))
-			if verb == "deny" {
-				for _, up := range p.parents(s.Workdir) {
-					w("(deny file-write-unlink (regex #\"%s\"))", up)
-				}
+	w("\n;; Hidden files: visible by name, but not readable, movable or replaceable.")
+	for _, r := range s.Hide { // here too, a later rule wins
+		p, err := parsePattern(r.Pattern)
+		if err != nil {
+			return "", err
+		}
+		verb := "deny"
+		if r.Show {
+			verb = "allow"
+		}
+		w("(%s file-read-data file-read-xattr file-write* process-exec* (require-all (require-any %s) (regex #\"%s\")))",
+			verb, list("subpath", slices.Concat(writable, s.Shared)), p.self(s.Workdir))
+		if !r.Show {
+			for _, up := range p.parents(s.Workdir) {
+				w("(deny file-write-unlink (regex #\"%s\"))", up)
 			}
 		}
-		return nil
-	}
-	w("\n;; Hidden files: visible by name, but not readable, movable or replaceable.")
-	if err := hidden("deny", s.Hide); err != nil {
-		return "", err
-	}
-	if err := hidden("allow", s.Show); err != nil {
-		return "", err
 	}
 
 	w("\n;; Protected files: programs outside the lock act on these later.")

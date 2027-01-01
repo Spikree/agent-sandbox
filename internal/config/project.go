@@ -83,6 +83,9 @@ type Grant struct{ Key, Why string }
 
 var rank = map[string]int{"off": 0, "block": 0, "ask": 1, "allow": 2}
 
+// Key names one entry of a list, for a Grant or a guard.
+func Key(list, item string) string { return fmt.Sprintf("%s: %q", list, item) }
+
 // Limit takes out of p everything that loosens base without a yes. It returns
 // what p asks for, approved or not.
 func (p Project) Limit(base Effective, approved func(key string) bool) (Project, []Grant) {
@@ -95,7 +98,7 @@ func (p Project) Limit(base Effective, approved func(key string) bool) (Project,
 	list := func(name, why string, items []string, have func(string) bool) []string {
 		var out []string
 		for _, s := range items {
-			if have(s) || ok(why, "%s: %q", name, s) {
+			if have(s) || ok(why, "%s", Key(name, s)) {
 				out = append(out, s)
 			}
 		}
@@ -132,7 +135,8 @@ func (p Project) Limit(base Effective, approved func(key string) bool) (Project,
 		n, err := Site(s)
 		return err == nil && slices.Contains(base.Sites, n)
 	})
-	p.Show = list("show", "read this file, which is hidden otherwise", p.Show, among(base.Show))
+	_, shown := base.HideLists()
+	p.Show = list("show", "read this file, which is hidden otherwise", p.Show, among(shown))
 	p.ReadOnlyFolders = list("read_only_folders", "read this folder outside the project", p.ReadOnlyFolders, among(base.ReadOnlyFolders))
 	p.PassEnv = list("pass_env", "see this variable from your terminal", p.PassEnv, among(base.PassEnv))
 	p.Unprotect = list("unprotect", "change this, which other programs may run outside the lock", p.Unprotect, func(s string) bool { return !slices.Contains(base.Protect, s) })
@@ -159,10 +163,10 @@ func (p Project) Limit(base Effective, approved func(key string) bool) (Project,
 func (p Project) Guards() []string {
 	var out []string
 	for _, s := range p.ReadOnly {
-		out = append(out, fmt.Sprintf("read_only: %q", s))
+		out = append(out, Key("read_only", s))
 	}
 	for _, s := range p.Hide {
-		out = append(out, fmt.Sprintf("hide: %q", s))
+		out = append(out, Key("hide", s))
 	}
 	return out
 }
@@ -189,7 +193,7 @@ read_only = [
 ]
 
 # More files the agent must not read, written the same way. .env, keys and the like
-# are hidden already.
+# are hidden already. "contain hide" and "contain show" change these lists for you.
 hide = []
 
 # unknown_sites = "block"         # "ask" (default), "block" or "allow" for all other sites

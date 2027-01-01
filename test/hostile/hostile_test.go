@@ -87,7 +87,7 @@ func newWorld(t *testing.T) *world {
 	}
 	d := config.Defaults()
 	w.spec = lock.Spec{Workdir: w.work, Home: w.home, Tmp: w.tmp, Programs: []string{filepath.Dir(must(folder.Canonical(probe)))},
-		Hide: d.Files.Hide, Show: d.Files.Show, Protect: d.Files.Protect, ProxyPort: 1, Servers: true}
+		Hide: d.For("", config.Saved{}, folder.Canonical).Hide, Protect: d.Files.Protect, ProxyPort: 1, Servers: true}
 	return w
 }
 

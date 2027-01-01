@@ -15,6 +15,7 @@ import (
 	"contain/internal/agent"
 	"contain/internal/config"
 	"contain/internal/folder"
+	"contain/internal/lock"
 )
 
 // settle works out what applies here, leaving out what the project's own file
@@ -37,7 +38,18 @@ func (a *app) settle() error {
 	}
 	a.eff = a.cfg.For(a.work, a.saved, folder.Canonical)
 	a.eff.ReadOnly = a.fromHere(a.eff.ReadOnly)
-	a.eff.Hide = a.fromHere(a.eff.Hide)
+	a.eff.OwnHide = a.fromHere(a.eff.OwnHide)
+	var hide []lock.Rule
+	for _, r := range a.eff.Hide {
+		paths := []string{r.Pattern}
+		if !r.Show {
+			paths = a.fromHere(paths)
+		}
+		for _, p := range paths {
+			hide = append(hide, lock.Rule{Pattern: p, Show: r.Show})
+		}
+	}
+	a.eff.Hide = hide
 	a.eff.Undo.Skip = a.fromHere(a.eff.Undo.Skip)
 	for i, f := range a.eff.ReadOnlyFolders {
 		var err error
